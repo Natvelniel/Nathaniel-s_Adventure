@@ -23,7 +23,7 @@ export function renderPartyBar(engine: GameEngine, snap: UISnapshot): void {
     const cd = snap.cooldownsByHero[heroId];
     const readyCount = (cd.q <= 0.05 ? 1 : 0) + (cd.e <= 0.05 ? 1 : 0) + (cd.r <= 0.05 ? 1 : 0);
     const swPct = !isActive && snap.switchCooldown > 0 ? Math.min(100, (snap.switchCooldown / 2.6) * 100) : 0;
-    return `<button type="button" class="party-slot ${isActive ? 'active' : ''}" data-switch-hero="${heroId}" style="--hero-col:${h.trimColor}" aria-label="Switch ke ${m.name} (${h.name}, F${idx + 1})">
+    return `<button type="button" class="party-slot ${isActive ? 'active' : ''} ${!isActive && snap.enhancedTagReady ? 'enhanced' : ''}" data-switch-hero="${heroId}" style="--hero-col:${h.trimColor}" aria-label="Switch ke ${m.name} (${h.name}, F${idx + 1})">
       <div class="party-cd" style="height:${swPct}%"></div>
       <div class="party-portrait">${renderPortraitSvg(heroId, isActive ? 'urgent' : 'calm', 34)}</div>
       <div class="party-meta">

@@ -129,6 +129,9 @@ export class GameEngine {
   private ambientBubbleTimer = 6.5;
   private bossIntroData: { name: string; subtitle: string; lore: string; color: string } | null = null;
   private bossIntroTimer = 0;
+  private bloodMoonTimer = 38;
+  private bloodMoonActive = false;
+  private smokeTimer = 0;
   private telegraphs: TelegraphZone[] = [];
   private projectiles: Projectile[] = [];
   private pickups: PickupOrb[] = [];
@@ -244,7 +247,7 @@ export class GameEngine {
     this.saveProgress();
     this.mode = 'dialog';
     this.callbacks.onDialog({
-      tag: 'KIKI FOREST v5.0 · DESA KIKI',
+      tag: 'KIKI FOREST v6.0 · DESA KIKI',
       title: 'Malam Retaknya Segel Empat Cahaya',
       speaker: 'fighter',
       speakerName: 'Nathaniel',
@@ -302,32 +305,96 @@ export class GameEngine {
       const m = SQUAD_MEMBERS[targetHero];
       this.spawnShockwave(this.player.x, this.player.y, 12, tagStrike.radius, tagStrike.color, 4.5, 0.34);
       this.spawnBurst(this.player.x, this.player.y, tagStrike.color, 20);
+      const isEnhanced = this.player.enhancedTagTimer > 0;
+      if (isEnhanced) {
+        this.player.enhancedTagTimer = 0;
+        this.hitstopTimer = 0.045;
+        this.spawnShockwave(this.player.x, this.player.y, 16, tagStrike.radius * 1.45, '#ffd966', 6, 0.44);
+      }
+      this.player.resonance = Math.min(100, this.player.resonance + (isEnhanced ? 16 : 8));
       this.floatingTexts.push({
         x: this.player.x,
         y: this.player.y - 38,
         vx: 0,
         vy: -48,
         gravity: 34,
-        text: `${m.name}: ${tagStrike.label}`,
-        color: tagStrike.color,
+        text: isEnhanced ? `ENHANCED ${tagStrike.label}` : `${m.name}: ${tagStrike.label}`,
+        color: isEnhanced ? '#ffd966' : tagStrike.color,
         life: 0.9,
         maxLife: 0.9,
-        scale: 1.02,
+        scale: isEnhanced ? 1.2 : 1.02,
         isBanner: true,
       });
       // Tag strike damages nearby enemies/boss and applies elemental stack!
-      const dmg = Math.round(stats.damage * tagStrike.damageMult);
+      const dmg = Math.round(stats.damage * tagStrike.damageMult * (isEnhanced ? 1.75 : 1));
+      const strikeR = tagStrike.radius * (isEnhanced ? 1.35 : 1);
       for (const e of [...this.enemies]) {
-        if (dist(this.player.x, this.player.y, e.x, e.y) <= tagStrike.radius) {
+        if (dist(this.player.x, this.player.y, e.x, e.y) <= strikeR) {
           const ang = Math.atan2(e.y - this.player.y, e.x - this.player.x);
-          this.hitEnemyWithElement(e, dmg, false, tagStrike.element, Math.cos(ang), Math.sin(ang));
+          this.hitEnemyWithElement(e, dmg, isEnhanced, tagStrike.element, Math.cos(ang), Math.sin(ang));
         }
       }
       if (this.boss && !this.boss.defeated && this.boss.state !== 'dormant') {
-        if (dist(this.player.x, this.player.y, this.boss.x, this.boss.y) <= tagStrike.radius + this.boss.radius) {
-          this.hitBossWithElement(this.boss, dmg, false, tagStrike.element);
+        if (dist(this.player.x, this.player.y, this.boss.x, this.boss.y) <= strikeR + this.boss.radius) {
+          this.hitBossWithElement(this.boss, dmg, isEnhanced, tagStrike.element);
         }
       }
+    }
+    this.emitSnapshot();
+  }
+
+  toggleFormation(): void {
+    const order = ['aggressive', 'defensive', 'focus_boss'] as const;
+    const idx = order.indexOf(this.player.formation);
+    this.player.formation = order[(idx + 1) % order.length];
+    const label =
+      this.player.formation === 'aggressive'
+        ? 'Agresif (Assist cepat!)'
+        : this.player.formation === 'defensive'
+          ? 'Defensif (Aura Regen HP)'
+          : 'Fokus Bos (Target Utama)';
+    this.callbacks.onToast(`Formasi Squad: ${label}`, 'good');
+    this.emitSnapshot();
+  }
+
+  triggerFourLightUltimate(): void {
+    if (this.mode !== 'playing') return;
+    if (this.player.resonance < 100) {
+      this.callbacks.onToast(`Resonance belum penuh (${Math.round(this.player.resonance)}/100)!`, 'normal');
+      return;
+    }
+    this.player.resonance = 0;
+    const stats = computeDerivedStats(this.progression, this.player.effects);
+    this.hitstopTimer = 0.07;
+    this.triggerShake(16);
+    this.audio.play('legendary');
+    this.audio.play('bossRoar');
+    this.spawnShockwave(this.player.x, this.player.y, 18, 280, '#ffd966', 9, 0.65);
+    this.spawnShockwave(this.player.x, this.player.y, 12, 220, '#7ee6ff', 6, 0.55);
+    this.spawnBurst(this.player.x, this.player.y, '#ff94e8', 48);
+    this.floatingTexts.push({
+      x: this.player.x,
+      y: this.player.y - 54,
+      vx: 0,
+      vy: -36,
+      gravity: 12,
+      text: 'FOUR-LIGHT CATACLYSM!',
+      color: '#ffd966',
+      life: 1.45,
+      maxLife: 1.45,
+      scale: 1.38,
+      isBanner: true,
+    });
+    const ultDmg = Math.round(stats.damage * 4.2);
+    for (const c of this.companions) c.switchGlowTimer = 1.0;
+    for (const e of [...this.enemies]) {
+      if (dist(this.player.x, this.player.y, e.x, e.y) <= 320) {
+        this.damageEnemy(e, ultDmg, true, 0, 0, true);
+        e.stunTimer = 2.6;
+      }
+    }
+    if (this.boss && !this.boss.defeated && this.boss.state !== 'dormant') {
+      this.hitBossWithElement(this.boss, ultDmg, true, stats.primaryElement);
     }
     this.emitSnapshot();
   }
@@ -777,6 +844,9 @@ export class GameEngine {
       skillCooldowns: { slashWave: 0, lanternFlare: 0, ironWard: 0 },
       cooldownsByHero: createInitialCooldownsByHero(),
       switchCooldown: 0,
+      resonance: 0,
+      enhancedTagTimer: 0,
+      formation: 'aggressive',
       ironWardTimer: 0,
       flareTimer: 0,
       hitFlashTimer: 0,
@@ -847,6 +917,8 @@ export class GameEngine {
       if (code === 'KeyM') { this.toggleOverlay('map'); return; }
       if (code === 'KeyJ') { this.toggleOverlay('quests'); return; }
       if (code === 'KeyL') { this.toggleOverlay('codex'); return; }
+      if (code === 'KeyT') { this.toggleFormation(); return; }
+      if (code === 'KeyG') { this.triggerFourLightUltimate(); return; }
       if (code === 'ShiftLeft' || code === 'ShiftRight') { this.triggerDash(); return; }
       if (code === 'KeyC') { this.triggerParry(); return; }
       if (code === 'KeyQ') { this.castHeroSkill('q'); return; }
@@ -941,6 +1013,25 @@ export class GameEngine {
     }
 
     if (this.level.isHub) {
+      // Living village: rising chimney smoke from Eryna's stone forge!
+      this.smokeTimer -= dt;
+      if (this.smokeTimer <= 0) {
+        this.smokeTimer = 0.24;
+        const eryna = this.level.interactables.find((x) => x.kind === 'npc' && x.npcId === 'eryna');
+        if (eryna && this.particles.length < 95) {
+          this.particles.push({
+            x: eryna.x + 34 + (Math.random() - 0.5) * 6,
+            y: eryna.y - 102,
+            vx: 8 + Math.random() * 10,
+            vy: -24 - Math.random() * 12,
+            size: 5 + Math.random() * 4,
+            life: 2.2,
+            maxLife: 2.2,
+            color: 'rgba(205, 198, 190, 0.55)',
+            alpha: 0.45,
+          });
+        }
+      }
       this.ambientBubbleTimer -= dt;
       if (this.ambientBubbleTimer <= 0) {
         this.ambientBubbleTimer = 7.5;
@@ -951,6 +1042,24 @@ export class GameEngine {
           }
         }
       }
+    }
+
+    if (!this.level.isHub && !this.level.isDungeon) {
+      this.bloodMoonTimer -= dt;
+      if (this.bloodMoonTimer <= 0) {
+        this.bloodMoonActive = !this.bloodMoonActive;
+        this.bloodMoonTimer = this.bloodMoonActive ? 20 : 48;
+        this.callbacks.onToast(
+          this.bloodMoonActive ? 'BLOOD MOON terbit! Drop rarity meningkat!' : 'Blood Moon mereda.',
+          this.bloodMoonActive ? 'warn' : 'good'
+        );
+      }
+    } else {
+      this.bloodMoonActive = false;
+    }
+
+    if (this.player.formation === 'defensive' && !this.level.isHub) {
+      this.player.hp = Math.min(stats.maxHp, this.player.hp + 1.8 * dt);
     }
 
     if (!this.level.isHub && !this.level.isDungeon && this.boss && !this.boss.defeated && this.boss.state === 'dormant' && this.level.gateOpen) {
@@ -1105,6 +1214,7 @@ export class GameEngine {
     if (p.skillCooldowns.lanternFlare > 0) p.skillCooldowns.lanternFlare -= dt;
     if (p.skillCooldowns.ironWard > 0) p.skillCooldowns.ironWard -= dt;
     if (p.switchCooldown > 0) p.switchCooldown -= dt;
+    if (p.enhancedTagTimer > 0) p.enhancedTagTimer -= dt;
 
     p.stamina = Math.min(p.maxStamina, p.stamina + (this.progression.heroClass === 'mage' ? 32 : 26) * dt);
 
@@ -1682,6 +1792,8 @@ export class GameEngine {
     bonusDmg: number
   ): void {
     this.runStats.triadsTriggered += 1;
+    this.player.resonance = Math.min(100, this.player.resonance + 22);
+    this.player.enhancedTagTimer = 2.8;
     this.emitQuestEvent('trigger_triad');
     this.audio.play('legendary');
     this.hitstopTimer = 0.045;
@@ -1849,6 +1961,7 @@ export class GameEngine {
       this.audio.play(isCrit ? 'crit' : 'hit');
     }
     this.runStats.damageDealt += finalDmg;
+    this.player.resonance = Math.min(100, this.player.resonance + (isDot ? 0.5 : 2.2));
     if (!isDot) {
       this.addDecal({
         x: e.x, y: e.y + 6, radius: 10 + Math.random() * 8, angle: Math.random() * Math.PI,
@@ -1940,6 +2053,8 @@ export class GameEngine {
       p.invulnTimer = 0.5;
       p.stamina = Math.min(p.maxStamina, p.stamina + 30);
       this.runStats.parriesLanded += 1;
+      this.player.resonance = Math.min(100, this.player.resonance + 18);
+      this.player.enhancedTagTimer = 2.8;
       this.emitQuestEvent('land_parry');
       this.hitstopTimer = 0.06;
       this.audio.play('parry');
@@ -2188,6 +2303,7 @@ export class GameEngine {
         shakeY,
         time: this.time,
         lightningFlash: this.lightningFlash,
+        bloodMoonActive: this.bloodMoonActive,
         weatherEnabled: this.settings.weatherEnabled && !this.level.isHub && !this.level.isDungeon,
         showMinimap: this.mode === 'playing',
       },
@@ -2267,6 +2383,10 @@ export class GameEngine {
         mage: { ...this.player.cooldownsByHero.mage },
       },
       switchCooldown: Math.max(0, this.player.switchCooldown),
+      resonance: Math.round(this.player.resonance),
+      enhancedTagReady: this.player.enhancedTagTimer > 0,
+      formation: this.player.formation,
+      bloodMoonActive: this.bloodMoonActive,
       effects: this.player.effects.map((ef) => ({ ...ef })),
       interactPrompt: this.currentInteractLabel,
       activeNpcId: this.activeNpcId,

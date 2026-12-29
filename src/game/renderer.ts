@@ -58,6 +58,7 @@ export interface RenderScene {
   shakeY: number;
   time: number;
   lightningFlash: number;
+  bloodMoonActive?: boolean;
   weatherEnabled: boolean;
   showMinimap: boolean;
 }
@@ -231,13 +232,20 @@ export class GameRenderer {
     // 10. TRUE ADDITIVE RADIANT BLOOM PASS
     this.renderBloomPass(scene, viewW, viewH, ox, oy);
 
-    // 11. Weather: rain, water ripples, god-rays, drifting mist, lightning, film grain
+    // 11. Weather: rain, water ripples, god-rays, drifting mist, Blood Moon eclipse, lightning, film grain
     if (scene.weatherEnabled) {
       this.drawRainOverlay(ctx, viewW, viewH, time, level.index);
       drawRainRipples(ctx, viewW, viewH, time);
     }
     drawGodRays(ctx, viewW, viewH, time, level.index);
     this.drawMistOverlay(ctx, viewW, viewH, time, level.index);
+
+    if (scene.bloodMoonActive) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(138, 18, 34, 0.17)';
+      ctx.fillRect(0, 0, viewW, viewH);
+      ctx.restore();
+    }
 
     if (scene.lightningFlash > 0) {
       ctx.fillStyle = `rgba(215, 235, 255, ${scene.lightningFlash * 0.14})`;
@@ -368,6 +376,20 @@ export class GameRenderer {
       ctx.moveTo(g.x + 3, g.y);
       ctx.quadraticCurveTo(g.x + 4, g.y - g.h * 0.45, g.x + 3.5 + sway * 1.1, g.y - g.h * 0.85);
       ctx.stroke();
+    }
+
+    // Gently drifting autumn leaves / forest spores for living atmosphere
+    for (const lf of tex.ambientLeaves) {
+      const lx = (lf.x + time * lf.vx) % level.width;
+      const ly = (lf.y + time * lf.vy + Math.sin(time * 1.4 + lf.rot) * 18) % level.height;
+      ctx.save();
+      ctx.translate(lx, ly);
+      ctx.rotate(lf.rot + time * 0.9);
+      ctx.fillStyle = lf.color;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 3.6, 1.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
     }
   }
 

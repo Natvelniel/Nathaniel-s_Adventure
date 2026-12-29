@@ -279,6 +279,9 @@ export interface PlayerState {
   };
   cooldownsByHero: Record<HeroClassId, { q: number; e: number; r: number }>;
   switchCooldown: number;
+  resonance: number;
+  enhancedTagTimer: number;
+  formation: SquadFormation;
   ironWardTimer: number;
   flareTimer: number;
   hitFlashTimer: number;
@@ -700,6 +703,8 @@ export interface SaveData {
   savedAt: string;
 }
 
+export type SquadFormation = 'aggressive' | 'defensive' | 'focus_boss';
+
 export interface CompanionEntity {
   id: string;
   heroClass: HeroClassId;
@@ -797,6 +802,10 @@ export interface UISnapshot {
   };
   cooldownsByHero: Record<HeroClassId, { q: number; e: number; r: number }>;
   switchCooldown: number;
+  resonance: number;
+  enhancedTagReady: boolean;
+  formation: SquadFormation;
+  bloodMoonActive: boolean;
   effects: StatusEffect[];
   interactPrompt: string | null;
   activeNpcId: NpcId | null;

@@ -310,6 +310,15 @@ function updateUI(snap: UISnapshot): void {
   byId('hud-stamina-fill').style.width = `${(snap.stamina / Math.max(1, snap.maxStamina)) * 100}%`;
   byId('hud-oil-fill').style.width = `${snap.lanternOil}%`;
   byId('hud-oil-text').textContent = `${snap.lanternOil}%`;
+  byId('hud-res-fill').style.width = `${snap.resonance}%`;
+  byId('btn-ultimate').classList.toggle('ready', snap.resonance >= 100);
+  byId('lbl-g').textContent = snap.resonance >= 100 ? 'SIAP!' : `${snap.resonance}%`;
+  byId('btn-formation').textContent =
+    snap.formation === 'aggressive'
+      ? '⚔ Agresif'
+      : snap.formation === 'defensive'
+        ? '⛨ Defensif'
+        : '◎ Fokus Bos';
 
   byId('hud-gold').textContent = String(snap.gold);
   byId('hud-shards').textContent = String(snap.shards);
@@ -433,6 +442,8 @@ window.addEventListener('kiki:advance-dialog', () => advanceDialogue());
 byId('btn-codex-hud').addEventListener('click', () => engine.toggleOverlay('codex'));
 byId('btn-codex-close').addEventListener('click', () => engine.setMode('playing'));
 byId('btn-codex-resume').addEventListener('click', () => engine.setMode('playing'));
+byId('btn-formation').addEventListener('click', () => engine.toggleFormation());
+byId('btn-ultimate').addEventListener('click', () => engine.triggerFourLightUltimate());
 byId('btn-map-hud').addEventListener('click', () => engine.toggleOverlay('map'));
 byId('btn-map-close').addEventListener('click', () => engine.setMode('playing'));
 byId('btn-map-resume').addEventListener('click', () => engine.setMode('playing'));

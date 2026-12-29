@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Kiki Forest v5.0 — Living Village &amp; 4-Hero Squad</title>
+    <title>Kiki Forest v6.0 — Semi-2D Dark-Fantasy RPG</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -35,6 +35,10 @@
               <div class="bar stamina-bar" title="Stamina"><div id="hud-stamina-fill" class="bar-fill"></div></div>
               <div class="bar oil-bar" title="Minyak Lentera"><div id="hud-oil-fill" class="bar-fill"></div></div>
               <span id="hud-oil-text" class="oil-pct">100%</span>
+            </div>
+            <div class="bar-row sub-bars">
+              <div class="bar res-bar" title="Team Resonance (G: Ultimate Gabungan!)"><div id="hud-res-fill" class="bar-fill"></div></div>
+              <button type="button" id="btn-formation" class="formation-chip" title="Toggle Formasi Squad (T)">⚔ Agresif</button>
             </div>
           </div>
 
@@ -97,6 +101,7 @@
           <div class="skill-slot"><div class="skill-cooldown" id="cd-q"></div><div class="skill-icon cyan">☽</div><span class="skill-key">Q</span><span class="skill-label" id="lbl-q">Skill Q</span></div>
           <div class="skill-slot"><div class="skill-cooldown" id="cd-e"></div><div class="skill-icon gold">✦</div><span class="skill-key">E</span><span class="skill-label" id="lbl-e">Skill E</span></div>
           <div class="skill-slot"><div class="skill-cooldown" id="cd-r"></div><div class="skill-icon emerald">◈</div><span class="skill-key">R</span><span class="skill-label" id="lbl-r">Skill R</span></div>
+          <button type="button" class="skill-slot res-slot" id="btn-ultimate" title="Ultimate Gabungan 4-Hero (G)"><div class="skill-icon gold">✦</div><span class="skill-key">G</span><span class="skill-label" id="lbl-g">Burst</span></button>
         </div>
 
         <div id="interact-prompt" class="hidden"><kbd>F</kbd> <span id="interact-text">Interaksi</span></div>
@@ -105,7 +110,7 @@
       <section id="title-screen" class="overlay-screen">
         <div class="title-content">
           <div class="title-crest" aria-hidden="true">✦</div>
-          <div class="eyebrow">Action-RPG World · v5.0</div>
+          <div class="eyebrow">Semi-2D Dark-Fantasy RPG · v6.0</div>
           <h1 class="game-title">KIKI FOREST</h1>
           <p class="title-synopsis">
             Di bawah kabut <strong>Segel Empat Cahaya</strong>, pimpin kuartet
