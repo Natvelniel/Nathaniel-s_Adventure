@@ -11,33 +11,50 @@ import {
   resolveCircleRect,
 } from './combat';
 import {
+  CONSUMABLE_META,
   DASH_DURATION,
   DASH_SPEED,
   DEATH_SHARD_PENALTY,
+  DIFFICULTY_META,
+  LANTERN_OIL_DRAIN_PER_SEC,
+  PARRY_COOLDOWN,
+  PARRY_DURATION,
+  RARITY_META,
   RUNE_META,
   SKILL_CONFIGS,
   WEAPON_TIERS,
 } from './config';
+import { applyStatusEffect, hasStatus, removeStatusEffect, tickStatusEffects } from './effects';
 import { updateBossAI, updateEnemiesAI } from './enemies';
+import { generateLootItem, rollChestLoot, rollRarity } from './items';
 import { buildLevel, createBoss, spawnEnemy, TOTAL_LEVELS } from './levels';
 import {
+  addItemToInventory,
   buyNextArmorTier,
   buyNextWeaponTier,
   computeDerivedStats,
   createInitialProgression,
+  equipItem,
   forgeArmor,
   forgeWeapon,
+  sellInventoryItem,
+  unequipItem,
   upgradeSkill,
 } from './progression';
 import { interactRuneLantern, rotateMirrorPillar, stepOnSealPlate } from './puzzles';
 import { GameRenderer } from './renderer';
-import { clearSave, loadGame, saveGame } from './storage';
+import { generateShopStock, getShopRerollCost } from './shop';
+import { clearSave, defaultSettings, loadGame, saveGame } from './storage';
 import type {
   BossEntity,
+  ConsumableId,
   DialogPayload,
+  DifficultyMode,
   EnemyEntity,
+  EquipmentSlot,
   FloatingText,
   GameMode,
+  GameSettings,
   LevelDefinition,
   Particle,
   PickupOrb,
@@ -45,6 +62,7 @@ import type {
   PlayerState,
   Projectile,
   RunStats,
+  ShopStockEntry,
   SkillId,
   TelegraphZone,
   UISnapshot,
@@ -68,6 +86,7 @@ export class GameEngine {
   private levelIndex = 0;
   private level: LevelDefinition;
   private progression: PlayerProgression;
+  private settings: GameSettings;
   private player: PlayerState;
   private enemies: EnemyEntity[] = [];
   private boss: BossEntity | null = null;
@@ -76,6 +95,7 @@ export class GameEngine {
   private pickups: PickupOrb[] = [];
   private particles: Particle[] = [];
   private floatingTexts: FloatingText[] = [];
+  private shopStock: ShopStockEntry[] = [];
   private runStats: RunStats;
 
   private camX = 800;
@@ -89,6 +109,8 @@ export class GameEngine {
   private lastTs = 0;
   private uiAccum = 0;
   private poisonTick = 0;
+  private lightningTimer = 11;
+  private lightningFlash = 0;
   private bossHintText = '';
   private bossHintTimer = 0;
   private bossClearedThisLevel = false;
@@ -108,22 +130,31 @@ export class GameEngine {
     this.renderer = new GameRenderer(canvas, this.ctx);
 
     this.progression = createInitialProgression();
-    this.runStats = {
-      enemiesDefeated: 0,
-      bossesDefeated: 0,
-      damageDealt: 0,
-      elapsedSeconds: 0,
-      deaths: 0,
-    };
+    this.settings = defaultSettings();
+    this.runStats = this.freshStats();
     this.level = buildLevel(0);
     this.player = this.createPlayerAt(this.level.spawn.x, this.level.spawn.y);
     this.loadEntitiesForLevel();
+    this.shopStock = generateShopStock(0, DIFFICULTY_META[this.settings.difficulty].rarityBonus);
     this.camX = this.level.campfirePos.x + 40;
     this.camY = this.level.campfirePos.y - 20;
 
     this.bindEvents();
     this.handleResize();
     this.seedAmbientFireflies();
+  }
+
+  private freshStats(): RunStats {
+    return {
+      enemiesDefeated: 0,
+      elitesDefeated: 0,
+      bossesDefeated: 0,
+      chestsOpened: 0,
+      parriesLanded: 0,
+      damageDealt: 0,
+      elapsedSeconds: 0,
+      deaths: 0,
+    };
   }
 
   start(): void {
@@ -152,17 +183,11 @@ export class GameEngine {
     this.audio.unlock();
     clearSave();
     this.progression = createInitialProgression();
-    this.runStats = {
-      enemiesDefeated: 0,
-      bossesDefeated: 0,
-      damageDealt: 0,
-      elapsedSeconds: 0,
-      deaths: 0,
-    };
-    this.loadLevel(0, true);
+    this.runStats = this.freshStats();
+    this.loadLevel(0, false);
     this.mode = 'dialog';
     this.callbacks.onDialog({
-      tag: 'KIKI FOREST · PROLOG',
+      tag: 'KIKI FOREST · v2.0',
       title: this.level.introTitle,
       body: this.level.introBody,
     });
@@ -178,6 +203,7 @@ export class GameEngine {
     }
     this.progression = save.progression;
     this.runStats = save.stats;
+    this.settings = save.settings;
     this.loadLevel(clamp(save.levelIndex, 0, TOTAL_LEVELS - 1), false);
     this.mode = 'playing';
     this.callbacks.onToast('Progres berhasil dimuat.', 'good');
@@ -203,7 +229,11 @@ export class GameEngine {
   advanceToNextLevel(): void {
     this.audio.unlock();
     if (this.levelIndex + 1 >= TOTAL_LEVELS) return;
-    this.progression.potions = this.progression.maxPotions;
+    this.progression.consumables.potion = Math.max(
+      this.progression.consumables.potion,
+      this.progression.maxPotions
+    );
+    this.progression.potions = this.progression.consumables.potion;
     this.loadLevel(this.levelIndex + 1, true);
     this.saveProgress();
     this.mode = 'dialog';
@@ -216,7 +246,28 @@ export class GameEngine {
   }
 
   setMode(mode: GameMode): void {
-    this.mode = mode;
+    if (this.mode !== mode) {
+      this.keys.clear();
+      this.mouseDown = false;
+      if (mode === 'playing') {
+        this.player.invulnTimer = Math.max(this.player.invulnTimer, 0.45);
+      }
+      this.mode = mode;
+      this.emitSnapshot();
+    }
+  }
+
+  toggleOverlay(target: 'upgrade' | 'inventory' | 'shop' | 'settings', fromCampfire = false): void {
+    this.audio.unlock();
+    if (this.mode === target) {
+      this.setMode('playing');
+      return;
+    }
+    if (this.mode !== 'playing' && !['upgrade', 'inventory', 'shop', 'settings'].includes(this.mode)) {
+      return;
+    }
+    this.atCampfire = fromCampfire;
+    this.mode = target;
     this.keys.clear();
     this.mouseDown = false;
     this.emitSnapshot();
@@ -235,33 +286,37 @@ export class GameEngine {
     }
   }
 
-  openUpgrade(fromCampfire = false): void {
-    this.audio.unlock();
-    if (this.mode !== 'playing' && this.mode !== 'upgrade') return;
-    if (this.mode === 'upgrade') {
-      this.mode = 'playing';
-      this.player.invulnTimer = Math.max(this.player.invulnTimer, 0.9);
-    } else {
-      this.atCampfire = fromCampfire;
-      this.mode = 'upgrade';
+  updateSetting<K extends keyof GameSettings>(key: K, value: GameSettings[K]): void {
+    this.settings[key] = value;
+    this.saveProgress();
+    if (key === 'difficulty') {
+      this.callbacks.onToast(`Tingkat kesulitan: ${DIFFICULTY_META[value as DifficultyMode].label}`, 'good');
     }
-    this.keys.clear();
-    this.mouseDown = false;
     this.emitSnapshot();
   }
 
   healAtCampfire(): void {
-    const stats = computeDerivedStats(this.progression);
+    const stats = computeDerivedStats(this.progression, this.player.effects);
     this.player.hp = stats.maxHp;
-    this.progression.potions = this.progression.maxPotions;
+    this.player.lanternOil = 100;
+    this.progression.consumables.potion = Math.max(
+      this.progression.consumables.potion,
+      this.progression.maxPotions
+    );
+    this.progression.potions = this.progression.consumables.potion;
+    removeStatusEffect(this.player.effects, 'poison');
+    removeStatusEffect(this.player.effects, 'bleed');
     this.audio.play('potion');
     this.saveProgress();
-    this.callbacks.onToast('Darah & ramuan terisi penuh. Progres tersimpan!', 'good');
+    this.callbacks.onToast('Darah, minyak lentera & ramuan terisi penuh!', 'good');
     this.emitSnapshot();
   }
 
-  performUpgradeAction(action: 'weaponTier' | 'weaponForge' | 'armorTier' | 'armorForge' | 'skill', skillId?: SkillId): void {
-    const oldMax = computeDerivedStats(this.progression).maxHp;
+  performUpgradeAction(
+    action: 'weaponTier' | 'weaponForge' | 'armorTier' | 'armorForge' | 'skill',
+    skillId?: SkillId
+  ): void {
+    const oldMax = computeDerivedStats(this.progression, this.player.effects).maxHp;
     let res: { ok: boolean; reason?: string } = { ok: false };
     if (action === 'weaponTier') res = buyNextWeaponTier(this.progression);
     else if (action === 'weaponForge') res = forgeWeapon(this.progression);
@@ -270,10 +325,9 @@ export class GameEngine {
     else if (action === 'skill' && skillId) res = upgradeSkill(this.progression, skillId);
 
     if (res.ok) {
-      const newMax = computeDerivedStats(this.progression).maxHp;
-      if (newMax > oldMax) {
-        this.player.hp = Math.min(newMax, this.player.hp + (newMax - oldMax));
-      }
+      const newMax = computeDerivedStats(this.progression, this.player.effects).maxHp;
+      if (newMax > oldMax) this.player.hp = Math.min(newMax, this.player.hp + (newMax - oldMax));
+      this.progression.potions = this.progression.consumables.potion;
       this.audio.play('upgrade');
       this.saveProgress();
       this.callbacks.onToast('Upgrade berhasil ditempa!', 'good');
@@ -283,8 +337,139 @@ export class GameEngine {
     this.emitSnapshot();
   }
 
+  equipInventoryItem(itemId: string): void {
+    const res = equipItem(this.progression, itemId);
+    if (res.ok) {
+      this.audio.play('upgrade');
+      this.saveProgress();
+      this.callbacks.onToast('Perlengkapan dipasang!', 'good');
+    } else if (res.reason) {
+      this.callbacks.onToast(res.reason, 'warn');
+    }
+    this.emitSnapshot();
+  }
+
+  unequipSlot(slot: EquipmentSlot): void {
+    if (unequipItem(this.progression, slot)) {
+      this.saveProgress();
+      this.callbacks.onToast('Item dilepas ke tas.', 'normal');
+    } else {
+      this.callbacks.onToast('Tas penuh!', 'warn');
+    }
+    this.emitSnapshot();
+  }
+
+  sellItem(itemId: string): void {
+    const res = sellInventoryItem(this.progression, itemId);
+    if (res.ok) {
+      this.audio.play('buy');
+      this.saveProgress();
+      this.callbacks.onToast(`Terjual +${res.gold} Gold!`, 'good');
+    }
+    this.emitSnapshot();
+  }
+
+  buyShopEntry(entryId: string): void {
+    const entry = this.shopStock.find((s) => s.id === entryId);
+    if (!entry || entry.sold) return;
+    if (this.progression.gold < entry.priceGold) {
+      this.callbacks.onToast('Gold tidak cukup!', 'warn');
+      return;
+    }
+    if (entry.kind === 'item' && entry.item) {
+      if (!addItemToInventory(this.progression, entry.item)) {
+        this.callbacks.onToast('Tas penuh! Jual beberapa item dulu.', 'warn');
+        return;
+      }
+      this.progression.gold -= entry.priceGold;
+      entry.sold = true;
+    } else if (entry.kind === 'consumable' && entry.consumableId) {
+      this.progression.gold -= entry.priceGold;
+      this.progression.consumables[entry.consumableId] =
+        (this.progression.consumables[entry.consumableId] ?? 0) + (entry.qty ?? 1);
+      this.progression.potions = this.progression.consumables.potion;
+      entry.sold = true;
+    } else if (entry.kind === 'key') {
+      this.progression.gold -= entry.priceGold;
+      this.progression.keys += 1;
+      entry.sold = true;
+    } else if (entry.kind === 'blessing' && entry.blessingKind) {
+      this.progression.gold -= entry.priceGold;
+      applyStatusEffect(this.player.effects, entry.blessingKind, entry.blessingDuration ?? 40, 4);
+      entry.sold = true;
+    }
+    this.audio.play('buy');
+    this.saveProgress();
+    this.callbacks.onToast(`Berhasil membeli ${entry.name}!`, 'good');
+    this.emitSnapshot();
+  }
+
+  rerollShop(): void {
+    const cost = getShopRerollCost(this.levelIndex);
+    if (this.progression.gold < cost) {
+      this.callbacks.onToast(`Gold kurang! Butuh ${cost} Gold untuk reroll.`, 'warn');
+      return;
+    }
+    this.progression.gold -= cost;
+    this.shopStock = generateShopStock(
+      this.levelIndex,
+      DIFFICULTY_META[this.settings.difficulty].rarityBonus
+    );
+    this.audio.play('buy');
+    this.callbacks.onToast('Stok Toko Kaelen diperbarui!', 'good');
+    this.emitSnapshot();
+  }
+
+  useConsumable(id: ConsumableId): void {
+    const count = this.progression.consumables[id] ?? 0;
+    if (count <= 0) {
+      this.callbacks.onToast(`${CONSUMABLE_META[id].name} habis!`, 'warn');
+      return;
+    }
+    const stats = computeDerivedStats(this.progression, this.player.effects);
+
+    if (id === 'potion') {
+      if (this.player.hp >= stats.maxHp) {
+        this.callbacks.onToast('Darah sudah penuh.', 'normal');
+        return;
+      }
+      this.player.hp = Math.min(stats.maxHp, this.player.hp + stats.potionHeal);
+      this.spawnBurst(this.player.x, this.player.y, '#ff7b7b', 14);
+      this.spawnFloatingText(this.player.x, this.player.y - 26, `+${stats.potionHeal} HP`, '#ff9999', 1);
+    } else if (id === 'elixir_atk') {
+      applyStatusEffect(this.player.effects, 'might', 18, 1);
+      this.spawnBurst(this.player.x, this.player.y, '#ff9d47', 16);
+      this.callbacks.onToast('Ramuan Murka aktif: +35% DMG & +15% Crit!', 'good');
+    } else if (id === 'lantern_oil') {
+      this.player.lanternOil = Math.min(100, this.player.lanternOil + 65);
+      this.spawnBurst(this.player.x, this.player.y, '#ffd97a', 14);
+      this.callbacks.onToast('Minyak Lentera diisi ulang!', 'good');
+    } else if (id === 'antidote') {
+      removeStatusEffect(this.player.effects, 'poison');
+      removeStatusEffect(this.player.effects, 'bleed');
+      applyStatusEffect(this.player.effects, 'antidote', 14, 1);
+      this.spawnBurst(this.player.x, this.player.y, '#63e89a', 14);
+      this.callbacks.onToast('Kebal Racun aktif selama 14 detik!', 'good');
+    } else if (id === 'smoke_bomb') {
+      applyStatusEffect(this.player.effects, 'stealth', 4.2, 1);
+      this.spawnBurst(this.player.x, this.player.y, '#a8b8c8', 24);
+      for (const e of this.enemies) {
+        if (dist(this.player.x, this.player.y, e.x, e.y) < 185) {
+          e.stunTimer = 2.0;
+          applyStatusEffect(e.effects, 'stun', 2.0, 1);
+        }
+      }
+      this.callbacks.onToast('Bom Asap meledak! Kamu menghilang sejenak.', 'good');
+    }
+
+    this.progression.consumables[id] = count - 1;
+    this.progression.potions = this.progression.consumables.potion;
+    this.audio.play('potion');
+    this.emitSnapshot();
+  }
+
   private loadLevel(index: number, keepHpRatio: boolean): void {
-    const prevStats = computeDerivedStats(this.progression);
+    const prevStats = computeDerivedStats(this.progression, this.player.effects);
     const ratio = prevStats.maxHp > 0 ? this.player.hp / prevStats.maxHp : 1;
 
     this.levelIndex = index;
@@ -299,10 +484,16 @@ export class GameEngine {
     this.particles = [];
 
     this.player = this.createPlayerAt(this.level.spawn.x, this.level.spawn.y);
-    const stats = computeDerivedStats(this.progression);
-    this.player.hp = keepHpRatio ? Math.max(Math.round(stats.maxHp * 0.65), Math.round(stats.maxHp * ratio)) : stats.maxHp;
+    const stats = computeDerivedStats(this.progression, this.player.effects);
+    this.player.hp = keepHpRatio
+      ? Math.max(Math.round(stats.maxHp * 0.65), Math.round(stats.maxHp * ratio))
+      : stats.maxHp;
 
     this.loadEntitiesForLevel();
+    this.shopStock = generateShopStock(
+      index,
+      DIFFICULTY_META[this.settings.difficulty].rarityBonus
+    );
     this.camX = this.player.x;
     this.camY = this.player.y;
     this.seedAmbientFireflies();
@@ -318,40 +509,45 @@ export class GameEngine {
       radius: 15,
       angle: -Math.PI / 2,
       hp: stats.maxHp,
+      stamina: 100,
+      maxStamina: 100,
+      lanternOil: 100,
       invulnTimer: 0,
       attackTimer: 0,
       attackSwingTimer: 0,
       attackSwingAngle: -Math.PI / 2,
+      comboStep: 0,
+      comboResetTimer: 0,
+      parryTimer: 0,
+      parryCooldownTimer: 0,
       dashTimer: 0,
       dashCooldownTimer: 0,
       dashDirX: 0,
       dashDirY: -1,
-      skillCooldowns: {
-        slashWave: 0,
-        lanternFlare: 0,
-        ironWard: 0,
-      },
+      skillCooldowns: { slashWave: 0, lanternFlare: 0, ironWard: 0 },
       ironWardTimer: 0,
       flareTimer: 0,
       hitFlashTimer: 0,
       stepTimer: 0,
       walkCycle: 0,
+      effects: [],
     };
   }
 
   private loadEntitiesForLevel(): void {
     this.enemies = this.level.enemySpawns.map((s, idx) =>
-      spawnEnemy(s.kind, s.x, s.y, `lv${this.levelIndex}-e${idx}`)
+      spawnEnemy(s.kind, s.x, s.y, `lv${this.levelIndex}-e${idx}`, s.elite, this.settings.difficulty)
     );
-    this.boss = createBoss(this.level.bossKind, this.level.bossArenaCenter);
+    this.boss = createBoss(this.level.bossKind, this.level.bossArenaCenter, this.settings.difficulty);
   }
 
   private saveProgress(): void {
     saveGame({
-      version: 1,
+      version: 2,
       levelIndex: this.levelIndex,
       progression: this.progression,
       stats: this.runStats,
+      settings: this.settings,
       savedAt: new Date().toISOString(),
     });
   }
@@ -372,21 +568,14 @@ export class GameEngine {
       }
 
       if (this.mode === 'dialog') {
-        if (code === 'KeyF' || code === 'Escape' || code === 'Enter' || code === 'Space') {
-          this.closeDialog();
-        }
+        if (code === 'KeyF' || code === 'Enter' || code === 'Space') this.closeDialog();
         return;
       }
 
-      if (this.mode === 'upgrade') {
-        if (code === 'Tab' || code === 'KeyB' || code === 'Escape') {
-          this.openUpgrade(false);
-        }
-        return;
-      }
-
-      if (this.mode === 'paused') {
-        if (code === 'Escape') this.setMode('playing');
+      if (this.mode === 'paused') return;
+      if (['upgrade', 'inventory', 'shop', 'settings'].includes(this.mode)) {
+        if (code === 'Tab' && this.mode === 'upgrade') this.setMode('playing');
+        if (code === 'KeyI' && this.mode === 'inventory') this.setMode('playing');
         return;
       }
 
@@ -397,12 +586,20 @@ export class GameEngine {
         return;
       }
       if (code === 'Tab' || code === 'KeyB') {
-        const nearCamp = dist(this.player.x, this.player.y, this.level.campfirePos.x, this.level.campfirePos.y) < 95;
-        this.openUpgrade(nearCamp);
+        const nearCamp = dist(this.player.x, this.player.y, this.level.campfirePos.x, this.level.campfirePos.y) < 98;
+        this.toggleOverlay('upgrade', nearCamp);
+        return;
+      }
+      if (code === 'KeyI') {
+        this.toggleOverlay('inventory', false);
         return;
       }
       if (code === 'ShiftLeft' || code === 'ShiftRight') {
         this.triggerDash();
+        return;
+      }
+      if (code === 'KeyC') {
+        this.triggerParry();
         return;
       }
       if (code === 'KeyQ') {
@@ -418,7 +615,23 @@ export class GameEngine {
         return;
       }
       if (code === 'KeyH' || code === 'Digit1') {
-        this.drinkPotion();
+        this.useConsumable('potion');
+        return;
+      }
+      if (code === 'Digit2') {
+        this.useConsumable('elixir_atk');
+        return;
+      }
+      if (code === 'Digit3') {
+        this.useConsumable('lantern_oil');
+        return;
+      }
+      if (code === 'Digit4') {
+        this.useConsumable('antidote');
+        return;
+      }
+      if (code === 'Digit5') {
+        this.useConsumable('smoke_bomb');
         return;
       }
       if (code === 'KeyF' && this.currentInteractAction) {
@@ -443,18 +656,20 @@ export class GameEngine {
     });
 
     this.canvas.addEventListener('mousedown', (e) => {
-      if (e.button !== 0) return;
       this.audio.unlock();
-      this.mouseDown = true;
-      if (this.mode === 'playing') {
+      if (this.mode !== 'playing') return;
+      if (e.button === 0) {
+        this.mouseDown = true;
         this.performAttack();
+      } else if (e.button === 2) {
+        this.triggerParry();
       }
     });
 
+    this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('mouseup', () => {
       this.mouseDown = false;
     });
-
     window.addEventListener('blur', () => {
       this.keys.clear();
       this.mouseDown = false;
@@ -469,11 +684,19 @@ export class GameEngine {
 
   private tick(dt: number): void {
     this.time += dt;
-
-    // Gentle firefly drift even on title screen
     this.updateParticles(dt);
-    if (this.particles.length < 48 && Math.random() < 0.35) {
-      this.spawnFirefly();
+    if (this.particles.length < 52 && Math.random() < 0.35) this.spawnFirefly();
+
+    // Occasional gentle lightning flash during rain
+    if (this.settings.weatherEnabled) {
+      this.lightningTimer -= dt;
+      if (this.lightningTimer <= 0) {
+        this.lightningTimer = 14 + Math.random() * 14;
+        this.lightningFlash = 0.8;
+      }
+      if (this.lightningFlash > 0) this.lightningFlash = Math.max(0, this.lightningFlash - dt * 2.2);
+    } else {
+      this.lightningFlash = 0;
     }
 
     if (this.mode === 'title') {
@@ -481,7 +704,6 @@ export class GameEngine {
       this.camY = this.level.campfirePos.y - 40 + Math.cos(this.time * 0.18) * 55;
       return;
     }
-
     if (this.mode !== 'playing') return;
 
     if (this.hitstopTimer > 0) {
@@ -499,18 +721,18 @@ export class GameEngine {
       this.level.puzzle.resetFlash = Math.max(0, (this.level.puzzle.resetFlash ?? 0) - dt);
     }
 
-    const stats = computeDerivedStats(this.progression);
+    const stats = computeDerivedStats(this.progression, this.player.effects);
+    this.updateStatusEffects(dt, stats);
     this.updatePlayer(dt, stats);
     this.updateHazards(dt, stats);
     this.updateInteractables(dt);
     this.updateSealPlates();
 
-    // Activate boss when Nathaniel enters arena through open gate
     if (this.boss && !this.boss.defeated && this.boss.state === 'dormant' && this.level.gateOpen) {
       if (this.player.y < this.level.gateY - 55) {
         this.boss.state = 'chase';
         this.audio.play('bossRoar');
-        this.shakeMag = 10;
+        this.triggerShake(10);
         this.callbacks.onToast(`${this.boss.name} terbangun!`, 'warn');
         if (this.boss.kind === 'vespera') {
           this.bossHintText = 'Nyalakan Lentera Arena (F) atau skill Suar (E) bila Vespera menghilang.';
@@ -527,6 +749,7 @@ export class GameEngine {
       projectiles: this.projectiles,
       arenaCenter: this.level.bossArenaCenter,
       arenaRadius: this.level.bossArenaRadius,
+      difficulty: this.settings.difficulty,
       dt,
       onSound: (name: string) => this.audio.play(name),
       onBossHint: (text: string) => {
@@ -535,6 +758,10 @@ export class GameEngine {
       },
       onSpawnAdd: (e: EnemyEntity) => {
         if (this.enemies.length < 18) this.enemies.push(e);
+      },
+      onHealVfx: (x: number, y: number) => {
+        this.spawnBurst(x, y, '#67e89c', 8);
+        this.spawnFloatingText(x, y - 20, '+HEAL', '#67e89c', 0.85);
       },
     };
 
@@ -546,17 +773,13 @@ export class GameEngine {
     this.updatePickups(dt);
     this.updateFloatingTexts(dt);
 
-    // Camera follow with mild lookahead toward cursor
     const worldMouseX = this.camX - this.viewW / 2 + this.mouseScreenX;
     const worldMouseY = this.camY - this.viewH / 2 + this.mouseScreenY;
     const lookX = clamp((worldMouseX - this.player.x) * 0.14, -75, 75);
     const lookY = clamp((worldMouseY - this.player.y) * 0.14, -55, 55);
-    const targetX = this.player.x + lookX;
-    const targetY = this.player.y + lookY;
-    this.camX += (targetX - this.camX) * Math.min(1, dt * 8);
-    this.camY += (targetY - this.camY) * Math.min(1, dt * 8);
+    this.camX += (this.player.x + lookX - this.camX) * Math.min(1, dt * 8);
+    this.camY += (this.player.y + lookY - this.camY) * Math.min(1, dt * 8);
 
-    // Heartbeat audio at low HP
     this.audio.updateHeartbeat(dt, this.player.hp / stats.maxHp <= 0.3);
 
     this.uiAccum += dt;
@@ -566,11 +789,51 @@ export class GameEngine {
     }
   }
 
+  private triggerShake(mag: number): void {
+    const scale = this.settings.reducedShake ? 0.25 : 1;
+    this.shakeMag = Math.max(this.shakeMag, mag * scale);
+  }
+
+  private updateStatusEffects(dt: number, stats: ReturnType<typeof computeDerivedStats>): void {
+    tickStatusEffects(this.player.effects, dt, (kind, amount) => {
+      if (kind === 'regen') {
+        this.player.hp = Math.min(stats.maxHp, this.player.hp + amount);
+        this.spawnFloatingText(this.player.x, this.player.y - 26, `+${amount}`, '#67e89c', 0.85);
+      } else if (kind === 'poison' && !hasStatus(this.player.effects, 'antidote')) {
+        const d = Math.max(2, Math.round(amount * (1 - stats.poisonResist)));
+        this.damagePlayer(d, stats, true, undefined, undefined, '#82f58c');
+      } else if (kind === 'bleed') {
+        this.damagePlayer(Math.round(amount), stats, true, undefined, undefined, '#ff6464');
+      }
+    });
+
+    for (const e of [...this.enemies]) {
+      tickStatusEffects(e.effects, dt, (kind, amount) => {
+        if (kind === 'burn' || kind === 'bleed') {
+          this.damageEnemy(e, amount, false, 0, 0, true);
+        }
+      });
+    }
+    if (this.boss && !this.boss.defeated) {
+      tickStatusEffects(this.boss.effects, dt, (kind, amount) => {
+        if (kind === 'burn' || kind === 'bleed') {
+          this.damageBoss(this.boss!, amount, false);
+        }
+      });
+    }
+  }
+
   private updatePlayer(dt: number, stats: ReturnType<typeof computeDerivedStats>): void {
     const p = this.player;
     if (p.invulnTimer > 0) p.invulnTimer -= dt;
     if (p.attackTimer > 0) p.attackTimer -= dt;
     if (p.attackSwingTimer > 0) p.attackSwingTimer -= dt;
+    if (p.comboResetTimer > 0) {
+      p.comboResetTimer -= dt;
+      if (p.comboResetTimer <= 0) p.comboStep = 0;
+    }
+    if (p.parryTimer > 0) p.parryTimer -= dt;
+    if (p.parryCooldownTimer > 0) p.parryCooldownTimer -= dt;
     if (p.dashCooldownTimer > 0) p.dashCooldownTimer -= dt;
     if (p.ironWardTimer > 0) p.ironWardTimer -= dt;
     if (p.flareTimer > 0) p.flareTimer -= dt;
@@ -579,7 +842,16 @@ export class GameEngine {
     if (p.skillCooldowns.lanternFlare > 0) p.skillCooldowns.lanternFlare -= dt;
     if (p.skillCooldowns.ironWard > 0) p.skillCooldowns.ironWard -= dt;
 
-    // Aim toward mouse
+    p.stamina = Math.min(p.maxStamina, p.stamina + 26 * dt);
+
+    // Lantern Oil drain (pauses near campfire!)
+    const nearCamp = dist(p.x, p.y, this.level.campfirePos.x, this.level.campfirePos.y) < 110;
+    if (nearCamp) {
+      p.lanternOil = Math.min(100, p.lanternOil + 22 * dt);
+    } else if (this.settings.lanternOilEnabled) {
+      p.lanternOil = Math.max(0, p.lanternOil - LANTERN_OIL_DRAIN_PER_SEC * stats.oilDrainMultiplier * dt);
+    }
+
     const worldMouseX = this.camX - this.viewW / 2 + this.mouseScreenX;
     const worldMouseY = this.camY - this.viewH / 2 + this.mouseScreenY;
     p.angle = Math.atan2(worldMouseY - p.y, worldMouseX - p.x);
@@ -614,9 +886,7 @@ export class GameEngine {
     p.y += p.vy * dt;
     this.constrainEntityToWorld(p, true);
 
-    if (this.mouseDown && p.attackTimer <= 0) {
-      this.performAttack();
-    }
+    if (this.mouseDown && p.attackTimer <= 0) this.performAttack();
   }
 
   private constrainEntityToWorld(
@@ -626,7 +896,6 @@ export class GameEngine {
     entity.x = clamp(entity.x, 58 + entity.radius, this.level.width - 58 - entity.radius);
     entity.y = clamp(entity.y, 58 + entity.radius, this.level.height - 58 - entity.radius);
 
-    // Gate collision when closed (or keep player inside arena during active boss!)
     const gateBlocked =
       !this.level.gateOpen ||
       (isPlayer && this.boss && !this.boss.defeated && this.boss.state !== 'dormant');
@@ -641,7 +910,6 @@ export class GameEngine {
       entity.y = resolved.y;
     }
 
-    // Tree obstacles
     for (const t of this.level.trees) {
       const resolved = resolveCircleCircle(entity.x, entity.y, entity.radius, t.x, t.y, t.radius);
       entity.x = resolved.x;
@@ -651,20 +919,25 @@ export class GameEngine {
 
   private moveEntitiesWithCollisions(dt: number): void {
     const p = this.player;
-    const stats = computeDerivedStats(this.progression);
+    const stats = computeDerivedStats(this.progression, this.player.effects);
 
     for (const e of this.enemies) {
       e.x += e.vx * dt;
       e.y += e.vy * dt;
       this.constrainEntityToWorld(e, false);
 
-      // Contact damage on melee rushers
       if (circleIntersectsCircle(p.x, p.y, p.radius, e.x, e.y, e.radius)) {
         const pushed = resolveCircleCircle(p.x, p.y, p.radius, e.x, e.y, e.radius);
         p.x = pushed.x;
         p.y = pushed.y;
         if (e.state !== 'stunned') {
-          this.damagePlayer(e.damage, stats);
+          const hit = this.damagePlayer(e.damage, stats, false, e, undefined);
+          if (hit && e.elite === 'venomous' && !hasStatus(p.effects, 'antidote')) {
+            applyStatusEffect(p.effects, 'poison', 4.5, 5);
+          }
+          if (hit && e.elite === 'vampiric') {
+            e.hp = Math.min(e.maxHp, e.hp + Math.round(e.damage * 0.6));
+          }
         }
       }
     }
@@ -673,7 +946,6 @@ export class GameEngine {
       const b = this.boss;
       b.x += b.vx * dt;
       b.y += b.vy * dt;
-      // Keep boss inside arena
       const ac = this.level.bossArenaCenter;
       const d = dist(b.x, b.y, ac.x, ac.y);
       if (d > this.level.bossArenaRadius - b.radius - 10) {
@@ -691,24 +963,18 @@ export class GameEngine {
     const p = this.player;
     let inPoison = false;
     for (const h of this.level.hazards) {
-      if (
-        h.kind === 'poison' &&
-        p.x > h.x &&
-        p.x < h.x + h.w &&
-        p.y > h.y &&
-        p.y < h.y + h.h
-      ) {
+      if (h.kind === 'poison' && p.x > h.x && p.x < h.x + h.w && p.y > h.y && p.y < h.y + h.h) {
         inPoison = true;
         break;
       }
     }
-    if (inPoison) {
+    if (inPoison && !hasStatus(p.effects, 'antidote')) {
       this.poisonTick += dt;
-      if (this.poisonTick >= 0.7) {
+      if (this.poisonTick >= 0.75) {
         this.poisonTick = 0;
         const dmg = Math.max(2, Math.round(9 * (1 - stats.poisonResist)));
-        this.damagePlayer(dmg, stats, true);
-        this.spawnFloatingText(p.x, p.y - 24, `RACUN -${dmg}`, '#82f58c', 0.9);
+        this.damagePlayer(dmg, stats, true, undefined, undefined, '#82f58c');
+        applyStatusEffect(p.effects, 'poison', 2.8, 4);
       }
     } else {
       this.poisonTick = 0;
@@ -719,15 +985,12 @@ export class GameEngine {
     const p = this.player;
     this.currentInteractAction = null;
     this.currentInteractLabel = null;
-    let bestDist = 82;
+    let bestDist = 84;
 
-    // Regular interactables
     for (const it of this.level.interactables) {
       if (it.kind === 'arena_lantern' && it.active && it.timer !== undefined) {
         it.timer -= dt;
-        if (it.timer <= 0) {
-          it.active = false;
-        }
+        if (it.timer <= 0) it.active = false;
       }
       const d = dist(p.x, p.y, it.x, it.y);
       if (d < bestDist && !(it.kind === 'chest' && it.opened)) {
@@ -736,7 +999,9 @@ export class GameEngine {
         this.currentInteractAction = () => {
           if (it.kind === 'campfire') {
             this.saveProgress();
-            this.openUpgrade(true);
+            this.toggleOverlay('upgrade', true);
+          } else if (it.kind === 'merchant') {
+            this.toggleOverlay('shop', false);
           } else if (it.kind === 'monolith') {
             this.mode = 'dialog';
             this.callbacks.onDialog({
@@ -747,18 +1012,7 @@ export class GameEngine {
             });
             this.emitSnapshot();
           } else if (it.kind === 'chest') {
-            it.opened = true;
-            const bonusShards = 42 + this.levelIndex * 22;
-            this.progression.shards += bonusShards;
-            this.progression.potions = Math.min(
-              this.progression.maxPotions,
-              this.progression.potions + 1
-            );
-            this.audio.play('upgrade');
-            this.spawnBurst(it.x, it.y, '#ffd97a', 18);
-            this.spawnFloatingText(it.x, it.y - 20, `+${bonusShards} Shards & +1 Ramuan`, '#ffd97a', 1.05);
-            this.callbacks.onToast(`Peti rahasia dibuka! +${bonusShards} Shards.`, 'good');
-            this.emitSnapshot();
+            this.openChest(it);
           } else if (it.kind === 'arena_lantern') {
             it.active = true;
             it.timer = 9;
@@ -777,7 +1031,6 @@ export class GameEngine {
       }
     }
 
-    // Rune lanterns (Level 1)
     if (this.level.puzzle.type === 'rune_order' && this.level.puzzle.runeNodes && !this.level.puzzle.solved) {
       for (const n of this.level.puzzle.runeNodes) {
         if (n.lit) continue;
@@ -795,10 +1048,10 @@ export class GameEngine {
               this.openGate();
             } else if (res.status === 'wrong') {
               this.audio.play('puzzleWrong');
-              this.shakeMag = 7;
+              this.triggerShake(7);
               this.callbacks.onToast('Urutan salah! Lentera padam — baca kembali prasasti.', 'warn');
-              if (this.enemies.length < 14) {
-                this.enemies.push(spawnEnemy('mossStalker', n.x + 80, n.y + 40, nextUid('ambush')));
+              if (this.enemies.length < 15) {
+                this.enemies.push(spawnEnemy('mossStalker', n.x + 80, n.y + 40, nextUid('ambush'), undefined, this.settings.difficulty));
               }
             }
           };
@@ -806,7 +1059,6 @@ export class GameEngine {
       }
     }
 
-    // Mirror pillars (Level 2)
     if (this.level.puzzle.type === 'mirror_beams' && this.level.puzzle.mirrors && !this.level.puzzle.solved) {
       for (const m of this.level.puzzle.mirrors) {
         const d = dist(p.x, p.y, m.x, m.y);
@@ -817,13 +1069,108 @@ export class GameEngine {
             const res = rotateMirrorPillar(this.level.puzzle, m.id);
             this.audio.play('runeLit');
             this.spawnBurst(m.x, m.y, '#8ef0ea', 8);
-            if (res.status === 'solved') {
-              this.openGate();
-            }
+            if (res.status === 'solved') this.openGate();
           };
         }
       }
     }
+  }
+
+  private openChest(it: LevelDefinition['interactables'][number]): void {
+    const variant = it.chestVariant ?? 'normal';
+    if (variant === 'locked') {
+      if (this.progression.keys <= 0) {
+        this.callbacks.onToast('Butuh 1 Kunci Berkarat! Beli di Toko Kaelen atau kalahkan Monster Elit.', 'warn');
+        return;
+      }
+      this.progression.keys -= 1;
+    }
+
+    it.opened = true;
+    const roll = rollChestLoot(
+      variant,
+      this.levelIndex,
+      DIFFICULTY_META[this.settings.difficulty].rarityBonus
+    );
+
+    if (roll.triggerMimic) {
+      this.audio.play('mimic');
+      this.triggerShake(10);
+      this.enemies.push(spawnEnemy('mimic', it.x, it.y, nextUid('mimic'), 'frenzied', this.settings.difficulty));
+      this.callbacks.onToast('JEBAKAN! Itu MIMIC yang menyamar jadi peti!', 'warn');
+      this.emitSnapshot();
+      return;
+    }
+
+    this.runStats.chestsOpened += 1;
+    this.progression.gold += roll.gold;
+    this.progression.shards += roll.shards;
+    this.progression.keys += roll.keys;
+
+    const gainedParts: string[] = [];
+    if (roll.gold > 0) gainedParts.push(`+${roll.gold} Gold`);
+    if (roll.shards > 0) gainedParts.push(`+${roll.shards} Shards`);
+    if (roll.keys > 0) gainedParts.push(`+${roll.keys} Kunci`);
+
+    for (const [cid, qty] of Object.entries(roll.consumables) as [ConsumableId, number][]) {
+      this.progression.consumables[cid] = (this.progression.consumables[cid] ?? 0) + qty;
+      gainedParts.push(`+${qty} ${CONSUMABLE_META[cid].name}`);
+    }
+    this.progression.potions = this.progression.consumables.potion;
+
+    for (const item of roll.items) {
+      if (addItemToInventory(this.progression, item)) {
+        gainedParts.push(`${item.name} [${RARITY_META[item.rarity].label}]`);
+      } else {
+        this.pickups.push({
+          id: nextUid('loot'),
+          x: it.x + (Math.random() - 0.5) * 40,
+          y: it.y + 20,
+          vx: 0,
+          vy: 0,
+          kind: 'item',
+          value: 1,
+          life: 60,
+          rarity: item.rarity,
+          item,
+        });
+      }
+    }
+
+    const rColor = RARITY_META[roll.rarity].color;
+    this.audio.play(roll.rarity === 'legendary' || roll.rarity === 'epic' ? 'legendary' : 'chestOpen');
+    this.spawnBurst(it.x, it.y, rColor, 26);
+    this.spawnFloatingText(
+      it.x,
+      it.y - 24,
+      `${RARITY_META[roll.rarity].label.toUpperCase()}!`,
+      rColor,
+      1.2
+    );
+    this.callbacks.onToast(`Peti (${RARITY_META[roll.rarity].label}): ${gainedParts.join(', ')}`, 'good');
+
+    if (roll.triggerAmbush) {
+      this.audio.play('bossRoar');
+      this.triggerShake(9);
+      this.callbacks.onToast('Kutukan peti membangunkan monster penyergap!', 'warn');
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2;
+        const kind = this.levelIndex === 2 ? 'shadowHusk' : this.levelIndex === 1 ? 'mireLeaper' : 'mossStalker';
+        this.enemies.push(
+          spawnEnemy(
+            kind,
+            clamp(it.x + Math.cos(a) * 95, 90, this.level.width - 90),
+            clamp(it.y + Math.sin(a) * 95, this.level.gateY + 60, this.level.height - 90),
+            nextUid('curse'),
+            i === 0 ? 'frenzied' : undefined,
+            this.settings.difficulty
+          )
+        );
+      }
+    }
+
+    this.saveProgress();
+    this.emitSnapshot();
   }
 
   private updateSealPlates(): void {
@@ -843,7 +1190,7 @@ export class GameEngine {
           this.openGate();
         } else if (res.status === 'wrong') {
           this.audio.play('puzzleWrong');
-          this.shakeMag = 7;
+          this.triggerShake(7);
           this.callbacks.onToast('Urutan segel salah! Pelat mereset — periksa prasasti.', 'warn');
         }
       }
@@ -853,7 +1200,7 @@ export class GameEngine {
   private openGate(): void {
     this.level.gateOpen = true;
     this.audio.play('gateOpen');
-    this.shakeMag = 11;
+    this.triggerShake(11);
     this.spawnBurst(this.level.gatePos.x, this.level.gateY, '#ffd97a', 34);
     this.callbacks.onToast('Teka-teki terpecahkan! Gerbang Boss terbuka!', 'good');
     this.emitSnapshot();
@@ -862,22 +1209,27 @@ export class GameEngine {
   private performAttack(): void {
     const p = this.player;
     if (p.attackTimer > 0) return;
-    const stats = computeDerivedStats(this.progression);
-    p.attackTimer = stats.attackCooldown;
+    const stats = computeDerivedStats(this.progression, p.effects);
+    const isFinisher = p.comboStep === 2;
+    p.attackTimer = stats.attackCooldown * (isFinisher ? 1.12 : 1);
     p.attackSwingTimer = 0.16;
     p.attackSwingAngle = p.angle;
+    p.comboResetTimer = 0.85;
+    removeStatusEffect(p.effects, 'stealth');
     this.audio.play('swing');
 
-    const weaponColor = WEAPON_TIERS[this.progression.weaponTier].color;
-    // Spark along arc
+    const mult = isFinisher ? 1.42 : p.comboStep === 1 ? 1.12 : 1;
+    const range = stats.range * (isFinisher ? 1.14 : 1);
+    const weaponColor = isFinisher ? '#ffd257' : WEAPON_TIERS[this.progression.weaponTier].color;
+
     for (let i = 0; i < 4; i++) {
       const a = p.angle + (i - 1.5) * 0.35;
       this.particles.push({
-        x: p.x + Math.cos(a) * stats.range * 0.72,
-        y: p.y + Math.sin(a) * stats.range * 0.72,
+        x: p.x + Math.cos(a) * range * 0.72,
+        y: p.y + Math.sin(a) * range * 0.72,
         vx: Math.cos(a) * 60,
         vy: Math.sin(a) * 60,
-        size: 3,
+        size: isFinisher ? 4 : 3,
         life: 0.18,
         maxLife: 0.18,
         color: weaponColor,
@@ -886,28 +1238,47 @@ export class GameEngine {
       });
     }
 
-    // Hit enemies
     for (const e of [...this.enemies]) {
-      if (isPointInSlashArc(p.x, p.y, p.angle, stats.range, stats.arc, e.x, e.y, e.radius)) {
-        const hit = calculatePlayerHitDamage(stats.damage, stats.critChance);
-        this.damageEnemy(e, hit.damage, hit.isCrit, Math.cos(p.angle), Math.sin(p.angle));
+      if (isPointInSlashArc(p.x, p.y, p.angle, range, stats.arc, e.x, e.y, e.radius)) {
+        const vulnMult = hasStatus(e.effects, 'vulnerable') ? 1.32 : 1;
+        const hit = calculatePlayerHitDamage(stats.damage, stats.critChance, Math.random(), mult * vulnMult);
+        this.damageEnemy(e, hit.damage, hit.isCrit, Math.cos(p.angle), Math.sin(p.angle), false);
+        if (stats.lifesteal > 0) p.hp = Math.min(stats.maxHp, p.hp + Math.max(1, Math.round(hit.damage * stats.lifesteal)));
+        if (Math.random() < stats.burnChance) applyStatusEffect(e.effects, 'burn', 3.5, Math.max(4, Math.round(stats.damage * 0.25)));
+        if (Math.random() < stats.frostChance) applyStatusEffect(e.effects, 'frost', 3.2, 1);
+        if (Math.random() < stats.bleedChance) applyStatusEffect(e.effects, 'bleed', 4.0, Math.max(4, Math.round(stats.damage * 0.22)));
       }
     }
 
-    // Hit boss
     if (this.boss && !this.boss.defeated && this.boss.state !== 'dormant') {
       const b = this.boss;
-      if (isPointInSlashArc(p.x, p.y, p.angle, stats.range, stats.arc, b.x, b.y, b.radius)) {
-        const hit = calculatePlayerHitDamage(stats.damage, stats.critChance);
+      if (isPointInSlashArc(p.x, p.y, p.angle, range, stats.arc, b.x, b.y, b.radius)) {
+        const vulnMult = hasStatus(b.effects, 'vulnerable') ? 1.25 : 1;
+        const hit = calculatePlayerHitDamage(stats.damage, stats.critChance, Math.random(), mult * vulnMult);
         this.damageBoss(b, hit.damage, hit.isCrit);
+        if (stats.lifesteal > 0) p.hp = Math.min(stats.maxHp, p.hp + Math.max(1, Math.round(hit.damage * stats.lifesteal)));
+        if (Math.random() < stats.burnChance) applyStatusEffect(b.effects, 'burn', 3.5, Math.max(5, Math.round(stats.damage * 0.22)));
+        if (Math.random() < stats.frostChance) applyStatusEffect(b.effects, 'frost', 2.8, 1);
       }
     }
+
+    p.comboStep = (p.comboStep + 1) % 3;
+  }
+
+  private triggerParry(): void {
+    const p = this.player;
+    if (p.parryCooldownTimer > 0 || p.stamina < 18) return;
+    p.stamina -= 18;
+    p.parryTimer = PARRY_DURATION;
+    p.parryCooldownTimer = PARRY_COOLDOWN;
+    this.audio.play('swing');
   }
 
   private triggerDash(): void {
     const p = this.player;
-    if (p.dashCooldownTimer > 0 || p.dashTimer > 0) return;
-    const stats = computeDerivedStats(this.progression);
+    if (p.dashCooldownTimer > 0 || p.dashTimer > 0 || p.stamina < 22) return;
+    const stats = computeDerivedStats(this.progression, p.effects);
+    p.stamina -= 22;
     let dx = 0;
     let dy = 0;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) dy -= 1;
@@ -933,9 +1304,8 @@ export class GameEngine {
     const p = this.player;
     if (p.skillCooldowns.slashWave > 0) return;
     const lv = this.progression.skills.slashWave;
-    const stats = computeDerivedStats(this.progression);
-    const cd = Math.max(2.4, (SKILL_CONFIGS[0].baseCooldown ?? 4.5) - (lv - 1) * 0.4);
-    p.skillCooldowns.slashWave = cd;
+    const stats = computeDerivedStats(this.progression, p.effects);
+    p.skillCooldowns.slashWave = Math.max(2.4, (SKILL_CONFIGS[0].baseCooldown ?? 4.5) - (lv - 1) * 0.4);
     this.audio.play('slashWave');
 
     this.projectiles.push({
@@ -952,28 +1322,28 @@ export class GameEngine {
       piercing: true,
       hitIds: [],
     });
-    this.shakeMag = Math.max(this.shakeMag, 4);
+    this.triggerShake(4);
   }
 
   private castLanternFlare(): void {
     const p = this.player;
     if (p.skillCooldowns.lanternFlare > 0) return;
     const lv = this.progression.skills.lanternFlare;
-    const stats = computeDerivedStats(this.progression);
-    const cd = Math.max(4.5, (SKILL_CONFIGS[1].baseCooldown ?? 8) - (lv - 1) * 0.65);
-    p.skillCooldowns.lanternFlare = cd;
+    const stats = computeDerivedStats(this.progression, p.effects);
+    p.skillCooldowns.lanternFlare = Math.max(4.5, (SKILL_CONFIGS[1].baseCooldown ?? 8) - (lv - 1) * 0.65);
     p.flareTimer = 0.6;
     this.audio.play('flare');
-    this.shakeMag = Math.max(this.shakeMag, 7);
+    this.triggerShake(7);
 
-    const flareRadius = 210 + lv * 24;
+    const flareRadius = 215 + lv * 24;
     const stunDuration = 1.6 + lv * 0.32;
     this.spawnBurst(p.x, p.y, '#ffd97a', 26);
 
     for (const e of [...this.enemies]) {
       if (dist(p.x, p.y, e.x, e.y) <= flareRadius) {
         e.stunTimer = stunDuration;
-        this.damageEnemy(e, Math.round(stats.damage * 0.65), false, 0, 0);
+        applyStatusEffect(e.effects, 'burn', 3.0, Math.round(stats.damage * 0.2));
+        this.damageEnemy(e, Math.round(stats.damage * 0.65), false, 0, 0, true);
       }
     }
 
@@ -993,13 +1363,12 @@ export class GameEngine {
     const p = this.player;
     if (p.skillCooldowns.ironWard > 0) return;
     const lv = this.progression.skills.ironWard;
-    const cd = Math.max(6.5, (SKILL_CONFIGS[2].baseCooldown ?? 11) - (lv - 1) * 0.85);
-    p.skillCooldowns.ironWard = cd;
+    p.skillCooldowns.ironWard = Math.max(6.5, (SKILL_CONFIGS[2].baseCooldown ?? 11) - (lv - 1) * 0.85);
     p.ironWardTimer = 3.2 + lv * 0.6;
+    applyStatusEffect(p.effects, 'ward', p.ironWardTimer, 1);
     this.audio.play('ward');
     this.spawnBurst(p.x, p.y, '#58e296', 18);
 
-    // Push back nearby enemies
     for (const e of this.enemies) {
       const d = dist(p.x, p.y, e.x, e.y);
       if (d < 150 && d > 0) {
@@ -1012,60 +1381,95 @@ export class GameEngine {
     this.callbacks.onToast('Perisai Akar aktif — 60% damage diredam!', 'good');
   }
 
-  private drinkPotion(): void {
-    const stats = computeDerivedStats(this.progression);
-    if (this.progression.potions <= 0) {
-      this.callbacks.onToast('Ramuan habis!', 'warn');
-      return;
-    }
-    if (this.player.hp >= stats.maxHp) {
-      this.callbacks.onToast('Darah sudah penuh.', 'normal');
-      return;
-    }
-    this.progression.potions -= 1;
-    this.player.hp = Math.min(stats.maxHp, this.player.hp + stats.potionHeal);
-    this.audio.play('potion');
-    this.spawnBurst(this.player.x, this.player.y, '#ff7b7b', 14);
-    this.spawnFloatingText(this.player.x, this.player.y - 26, `+${stats.potionHeal} HP`, '#ff9999', 1);
-    this.emitSnapshot();
-  }
-
   private damageEnemy(
     e: EnemyEntity,
     dmg: number,
     isCrit: boolean,
     kbX: number,
-    kbY: number
+    kbY: number,
+    isDot: boolean
   ): void {
-    e.hp -= dmg;
+    const finalDmg = e.elite === 'armored' && !isDot ? Math.max(2, Math.round(dmg * 0.72)) : dmg;
+    e.hp -= finalDmg;
     e.hitFlashTimer = 0.12;
-    e.x += kbX * 14;
-    e.y += kbY * 14;
-    this.runStats.damageDealt += dmg;
-    this.audio.play(isCrit ? 'crit' : 'hit');
+    if (!isDot) {
+      e.x += kbX * 14;
+      e.y += kbY * 14;
+      this.audio.play(isCrit ? 'crit' : 'hit');
+    }
+    this.runStats.damageDealt += finalDmg;
     if (isCrit) {
       this.hitstopTimer = 0.032;
-      this.shakeMag = Math.max(this.shakeMag, 5);
+      this.triggerShake(5);
     }
-    this.spawnFloatingText(e.x, e.y - e.radius - 8, isCrit ? `${dmg}!` : `${dmg}`, isCrit ? '#ffd97a' : '#f4f0e6', isCrit ? 1.25 : 1);
-    this.spawnBurst(e.x, e.y, isCrit ? '#ffd97a' : '#e08070', isCrit ? 10 : 5);
+    this.spawnFloatingText(
+      e.x,
+      e.y - e.radius - 8,
+      isCrit ? `${finalDmg}!` : `${finalDmg}`,
+      isDot ? '#ff9d57' : isCrit ? '#ffd97a' : '#f4f0e6',
+      isCrit ? 1.25 : isDot ? 0.85 : 1
+    );
 
     if (e.hp <= 0) {
       this.enemies = this.enemies.filter((x) => x.id !== e.id);
       this.runStats.enemiesDefeated += 1;
-      const stats = computeDerivedStats(this.progression);
-      const reward = Math.round(e.shardReward * stats.shardMultiplier);
+      const stats = computeDerivedStats(this.progression, this.player.effects);
+      const shardReward = Math.round(e.shardReward * stats.shardMultiplier);
+      const goldReward = Math.round(e.goldReward * stats.goldMultiplier);
+
       this.pickups.push({
-        id: nextUid('orb'),
-        x: e.x,
+        id: nextUid('sh'),
+        x: e.x - 6,
         y: e.y,
         vx: (Math.random() - 0.5) * 60,
         vy: (Math.random() - 0.5) * 60,
         kind: 'shard',
-        value: reward,
-        life: 30,
+        value: shardReward,
+        life: 35,
       });
-      if (Math.random() < 0.22) {
+      this.pickups.push({
+        id: nextUid('gd'),
+        x: e.x + 6,
+        y: e.y,
+        vx: (Math.random() - 0.5) * 60,
+        vy: (Math.random() - 0.5) * 60,
+        kind: 'gold',
+        value: goldReward,
+        life: 35,
+      });
+
+      if (e.elite || e.kind === 'mimic') {
+        if (e.elite) this.runStats.elitesDefeated += 1;
+        const dropRarity = rollRarity(
+          0.5 + DIFFICULTY_META[this.settings.difficulty].rarityBonus,
+          e.kind === 'mimic' ? 'rare' : 'uncommon'
+        );
+        const item = generateLootItem(this.levelIndex, dropRarity);
+        this.pickups.push({
+          id: nextUid('it'),
+          x: e.x,
+          y: e.y + 8,
+          vx: (Math.random() - 0.5) * 40,
+          vy: (Math.random() - 0.5) * 40,
+          kind: 'item',
+          value: 1,
+          life: 60,
+          rarity: item.rarity,
+          item,
+        });
+        if (Math.random() < 0.55) {
+          this.pickups.push({
+            id: nextUid('ky'),
+            x: e.x,
+            y: e.y - 8,
+            vx: (Math.random() - 0.5) * 50,
+            vy: (Math.random() - 0.5) * 50,
+            kind: 'key',
+            value: 1,
+            life: 45,
+          });
+        }
+      } else if (Math.random() < 0.2) {
         this.pickups.push({
           id: nextUid('pot'),
           x: e.x + 12,
@@ -1090,7 +1494,7 @@ export class GameEngine {
     this.audio.play(isCrit ? 'crit' : 'hit');
     if (isCrit) {
       this.hitstopTimer = 0.036;
-      this.shakeMag = Math.max(this.shakeMag, 6);
+      this.triggerShake(6);
     }
     this.spawnFloatingText(
       b.x + (Math.random() - 0.5) * 24,
@@ -1107,11 +1511,30 @@ export class GameEngine {
       this.telegraphs = [];
       this.projectiles = this.projectiles.filter((pr) => pr.owner === 'player');
       this.runStats.bossesDefeated += 1;
-      const bonusShards = 55 + this.levelIndex * 35;
+      const bonusShards = 60 + this.levelIndex * 35;
+      const bonusGold = 120 + this.levelIndex * 70;
       this.progression.shards += bonusShards;
+      this.progression.gold += bonusGold;
       this.progression.essence += 1;
+
+      const bossItem = generateLootItem(this.levelIndex, rollRarity(0.95, 'rare'));
+      if (!addItemToInventory(this.progression, bossItem)) {
+        this.pickups.push({
+          id: nextUid('bi'),
+          x: b.x,
+          y: b.y,
+          vx: 0,
+          vy: 0,
+          kind: 'item',
+          value: 1,
+          life: 90,
+          rarity: bossItem.rarity,
+          item: bossItem,
+        });
+      }
+
       this.audio.play('victory');
-      this.shakeMag = 16;
+      this.triggerShake(16);
       this.spawnBurst(b.x, b.y, '#ffd97a', 45);
       this.spawnBurst(b.x, b.y, '#c28aff', 30);
       this.saveProgress();
@@ -1124,7 +1547,7 @@ export class GameEngine {
         }, 1200);
       } else {
         this.callbacks.onToast(
-          `${b.name} dikalahkan! +1 Boss Essence & +${bonusShards} Shards. Buka Upgrade (Tab) untuk lanjut!`,
+          `${b.name} tumbang! +1 Essence, +${bonusGold} Gold & ${bossItem.name} [${RARITY_META[bossItem.rarity].label}]!`,
           'good'
         );
       }
@@ -1132,16 +1555,51 @@ export class GameEngine {
     }
   }
 
-  private damagePlayer(raw: number, stats: ReturnType<typeof computeDerivedStats>, ignoreInvuln = false): void {
+  private damagePlayer(
+    raw: number,
+    stats: ReturnType<typeof computeDerivedStats>,
+    ignoreInvuln = false,
+    attacker?: EnemyEntity,
+    appliesEffect?: Parameters<typeof applyStatusEffect>[1],
+    customColor?: string
+  ): boolean {
     const p = this.player;
-    if (!ignoreInvuln && p.invulnTimer > 0) return;
+    if (!ignoreInvuln && p.invulnTimer > 0) return false;
+
+    // Active Parry Check!
+    if (!ignoreInvuln && p.parryTimer > 0) {
+      p.parryTimer = 0;
+      p.invulnTimer = 0.5;
+      p.stamina = Math.min(p.maxStamina, p.stamina + 30);
+      this.runStats.parriesLanded += 1;
+      this.hitstopTimer = 0.06;
+      this.audio.play('parry');
+      this.triggerShake(7);
+      this.spawnBurst(p.x, p.y, '#ffd97a', 18);
+      this.spawnFloatingText(p.x, p.y - 30, 'PARRY!', '#ffd97a', 1.35);
+      if (attacker) {
+        attacker.stunTimer = 2.0;
+        applyStatusEffect(attacker.effects, 'vulnerable', 4.5, 1);
+      } else if (this.boss && !this.boss.defeated && dist(p.x, p.y, this.boss.x, this.boss.y) < 160) {
+        applyStatusEffect(this.boss.effects, 'vulnerable', 4.0, 1);
+      }
+      return false;
+    }
+
     const dmg = calculateIncomingDamage(raw, stats.defense, p.ironWardTimer > 0);
     p.hp = Math.max(0, p.hp - dmg);
     if (!ignoreInvuln) p.invulnTimer = 0.55;
     p.hitFlashTimer = 0.16;
-    this.shakeMag = Math.max(this.shakeMag, 8);
-    this.audio.play('playerHurt');
-    this.spawnFloatingText(p.x, p.y - 22, `-${dmg}`, '#ff6b6b', 1.05);
+    this.triggerShake(8);
+    if (!customColor) this.audio.play('playerHurt');
+    this.spawnFloatingText(p.x, p.y - 22, `-${dmg}`, customColor ?? '#ff6b6b', 1.05);
+
+    if (appliesEffect && !(appliesEffect === 'poison' && hasStatus(p.effects, 'antidote'))) {
+      applyStatusEffect(p.effects, appliesEffect, 4.0, appliesEffect === 'poison' ? 5 : 6);
+    }
+    if (attacker && stats.thorns > 0 && !ignoreInvuln) {
+      this.damageEnemy(attacker, stats.thorns, false, 0, 0, true);
+    }
 
     if (p.hp <= 0) {
       this.runStats.deaths += 1;
@@ -1151,6 +1609,7 @@ export class GameEngine {
       this.mode = 'gameover';
       this.emitSnapshot();
     }
+    return true;
   }
 
   private updateTelegraphs(dt: number, stats: ReturnType<typeof computeDerivedStats>): void {
@@ -1159,23 +1618,21 @@ export class GameEngine {
       t.timer += dt;
       if (!t.triggered && t.timer >= t.duration) {
         t.triggered = true;
-        this.shakeMag = Math.max(this.shakeMag, t.source === 'boss' ? 8 : 4);
+        this.triggerShake(t.source === 'boss' ? 8 : 4);
         if (t.kind === 'circle') {
           this.spawnBurst(t.x, t.y, t.color, 14);
           if (dist(p.x, p.y, t.x, t.y) <= t.radius + p.radius * 0.6) {
-            this.damagePlayer(t.damage, stats);
+            this.damagePlayer(t.damage, stats, false, undefined, t.appliesEffect);
           }
         } else if (t.kind === 'line' && t.endX !== undefined && t.endY !== undefined) {
           const d = pointToSegmentDistance(p.x, p.y, t.x, t.y, t.endX, t.endY);
           if (d <= (t.width ?? 40) * 0.5 + p.radius * 0.5) {
-            this.damagePlayer(t.damage, stats);
+            this.damagePlayer(t.damage, stats, false, undefined, t.appliesEffect);
           }
         }
       } else if (t.triggered) {
         t.detonateLife -= dt;
-        if (t.detonateLife <= 0) {
-          this.telegraphs = this.telegraphs.filter((x) => x.id !== t.id);
-        }
+        if (t.detonateLife <= 0) this.telegraphs = this.telegraphs.filter((x) => x.id !== t.id);
       }
     }
   }
@@ -1193,7 +1650,7 @@ export class GameEngine {
 
       if (pr.owner === 'enemy') {
         if (circleIntersectsCircle(pr.x, pr.y, pr.radius, p.x, p.y, p.radius)) {
-          this.damagePlayer(pr.damage, stats);
+          this.damagePlayer(pr.damage, stats, false, undefined, pr.appliesEffect);
           this.projectiles = this.projectiles.filter((x) => x.id !== pr.id);
         }
       } else {
@@ -1201,7 +1658,7 @@ export class GameEngine {
           if (pr.hitIds?.includes(e.id)) continue;
           if (circleIntersectsCircle(pr.x, pr.y, pr.radius, e.x, e.y, e.radius)) {
             pr.hitIds?.push(e.id);
-            this.damageEnemy(e, pr.damage, false, 0, 0);
+            this.damageEnemy(e, pr.damage, false, 0, 0, false);
             if (!pr.piercing) {
               this.projectiles = this.projectiles.filter((x) => x.id !== pr.id);
               break;
@@ -1229,7 +1686,7 @@ export class GameEngine {
       orb.vx *= 0.92;
       orb.vy *= 0.92;
       const d = dist(p.x, p.y, orb.x, orb.y);
-      if (d < 130) {
+      if (d < 130 && orb.kind !== 'item') {
         const a = Math.atan2(p.y - orb.y, p.x - orb.x);
         orb.vx += Math.cos(a) * 480 * dt;
         orb.vy += Math.sin(a) * 480 * dt;
@@ -1237,15 +1694,34 @@ export class GameEngine {
       orb.x += orb.vx * dt;
       orb.y += orb.vy * dt;
 
-      if (d < 24) {
+      if (d < 28) {
         if (orb.kind === 'shard') {
           this.progression.shards += orb.value;
-          this.spawnFloatingText(orb.x, orb.y - 12, `+${orb.value}`, '#7ef7f0', 0.9);
+          this.spawnFloatingText(orb.x, orb.y - 12, `+${orb.value} Shards`, '#7ef7f0', 0.85);
+        } else if (orb.kind === 'gold') {
+          this.progression.gold += orb.value;
+          this.spawnFloatingText(orb.x, orb.y - 12, `+${orb.value}g`, '#ffd257', 0.9);
+        } else if (orb.kind === 'key') {
+          this.progression.keys += 1;
+          this.spawnFloatingText(orb.x, orb.y - 12, '+1 Kunci!', '#7fd3ff', 1);
         } else if (orb.kind === 'essence') {
           this.progression.essence += orb.value;
         } else if (orb.kind === 'potion') {
-          this.progression.potions = Math.min(this.progression.maxPotions, this.progression.potions + 1);
+          this.progression.consumables.potion = (this.progression.consumables.potion ?? 0) + 1;
+          this.progression.potions = this.progression.consumables.potion;
           this.spawnFloatingText(orb.x, orb.y - 12, '+1 Ramuan', '#ff8c8c', 0.9);
+        } else if (orb.kind === 'item' && orb.item) {
+          if (!addItemToInventory(this.progression, orb.item)) {
+            this.callbacks.onToast('Tas penuh! Jual item di Kaelen.', 'warn');
+            continue;
+          }
+          this.callbacks.onToast(
+            `Loot didapat: ${orb.item.name} [${RARITY_META[orb.item.rarity].label}]!`,
+            'good'
+          );
+          if (orb.item.rarity === 'legendary' || orb.item.rarity === 'epic') {
+            this.audio.play('legendary');
+          }
         }
         this.audio.play('pickup');
         this.pickups = this.pickups.filter((x) => x.id !== orb.id);
@@ -1261,9 +1737,7 @@ export class GameEngine {
       pt.x += pt.vx * dt;
       pt.y += pt.vy * dt;
       pt.life -= dt;
-      if (pt.life <= 0) {
-        this.particles.splice(i, 1);
-      }
+      if (pt.life <= 0) this.particles.splice(i, 1);
     }
   }
 
@@ -1318,22 +1792,13 @@ export class GameEngine {
   }
 
   private spawnFloatingText(x: number, y: number, text: string, color: string, scale = 1): void {
-    this.floatingTexts.push({
-      x,
-      y,
-      vy: -38,
-      text,
-      color,
-      life: 0.78,
-      maxLife: 0.78,
-      scale,
-    });
+    this.floatingTexts.push({ x, y, vy: -38, text, color, life: 0.78, maxLife: 0.78, scale });
   }
 
   private render(): void {
     const shakeX = this.shakeMag > 0 ? (Math.random() - 0.5) * this.shakeMag * 2 : 0;
     const shakeY = this.shakeMag > 0 ? (Math.random() - 0.5) * this.shakeMag * 2 : 0;
-    const stats = computeDerivedStats(this.progression);
+    const stats = computeDerivedStats(this.progression, this.player.effects);
 
     this.renderer.render(
       {
@@ -1353,6 +1818,8 @@ export class GameEngine {
         shakeX,
         shakeY,
         time: this.time,
+        lightningFlash: this.lightningFlash,
+        weatherEnabled: this.settings.weatherEnabled,
         showMinimap: this.mode === 'playing',
       },
       this.viewW,
@@ -1361,7 +1828,7 @@ export class GameEngine {
   }
 
   private emitSnapshot(): void {
-    const stats = computeDerivedStats(this.progression);
+    const stats = computeDerivedStats(this.progression, this.player.effects);
     const weapon = WEAPON_TIERS[this.progression.weaponTier];
     const qMax = Math.max(2.4, (SKILL_CONFIGS[0].baseCooldown ?? 4.5) - (this.progression.skills.slashWave - 1) * 0.4);
     const eMax = Math.max(4.5, (SKILL_CONFIGS[1].baseCooldown ?? 8) - (this.progression.skills.lanternFlare - 1) * 0.65);
@@ -1382,10 +1849,18 @@ export class GameEngine {
       levelName: this.level.name,
       hp: Math.round(this.player.hp),
       maxHp: stats.maxHp,
+      stamina: Math.round(this.player.stamina),
+      maxStamina: this.player.maxStamina,
+      lanternOil: Math.round(this.player.lanternOil),
+      comboStep: this.player.comboStep,
+      parryActive: this.player.parryTimer > 0,
       dashReadyRatio: clamp(1 - this.player.dashCooldownTimer / stats.dashCooldown, 0, 1),
-      potions: this.progression.potions,
+      potions: this.progression.consumables.potion ?? 0,
       shards: this.progression.shards,
+      gold: this.progression.gold,
       essence: this.progression.essence,
+      keys: this.progression.keys,
+      consumables: { ...this.progression.consumables },
       weaponName: weapon.name,
       objective,
       bossActive,
@@ -1401,7 +1876,10 @@ export class GameEngine {
         eMax,
         r: Math.max(0, this.player.skillCooldowns.ironWard),
         rMax,
+        parry: Math.max(0, this.player.parryCooldownTimer),
+        parryMax: PARRY_COOLDOWN,
       },
+      effects: this.player.effects.map((ef) => ({ ...ef })),
       interactPrompt: this.currentInteractLabel,
       muted: this.audio.isMuted(),
       lowHp: this.player.hp / stats.maxHp <= 0.3 && this.mode === 'playing',
@@ -1410,8 +1888,14 @@ export class GameEngine {
       progression: {
         ...this.progression,
         skills: { ...this.progression.skills },
+        consumables: { ...this.progression.consumables },
+        inventory: [...this.progression.inventory],
+        equipped: { ...this.progression.equipped },
       },
       derivedStats: stats,
+      shopStock: this.shopStock.map((s) => ({ ...s })),
+      shopRerollCost: getShopRerollCost(this.levelIndex),
+      settings: { ...this.settings },
       runStats: { ...this.runStats },
     });
   }

@@ -163,6 +163,28 @@ export class ForestAudio {
         });
         break;
       }
+      case 'parry':
+        this.playTone(1040, 0.18, 'triangle', 0.25, 1680);
+        this.playTone(520, 0.14, 'square', 0.08, 780);
+        break;
+      case 'buy':
+        this.playTone(660, 0.09, 'sine', 0.14, 990);
+        setTimeout(() => this.playTone(880, 0.12, 'sine', 0.12, 1320), 65);
+        break;
+      case 'chestOpen':
+        this.playTone(330, 0.22, 'triangle', 0.16, 494);
+        setTimeout(() => this.playTone(587, 0.28, 'sine', 0.18, 880), 90);
+        break;
+      case 'legendary': {
+        [523, 659, 784, 1046].forEach((freq, i) => {
+          setTimeout(() => this.playTone(freq, 0.42, 'sine', 0.2, freq * 1.01), i * 95);
+        });
+        break;
+      }
+      case 'mimic':
+        this.playTone(165, 0.25, 'sawtooth', 0.25, 62);
+        setTimeout(() => this.playTone(230, 0.2, 'sawtooth', 0.22, 85), 110);
+        break;
       case 'step':
         this.playNoise(0.04, 290, 0.04);
         break;

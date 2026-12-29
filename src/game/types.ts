@@ -3,15 +3,115 @@ export type GameMode =
   | 'playing'
   | 'paused'
   | 'upgrade'
+  | 'inventory'
+  | 'shop'
+  | 'settings'
   | 'dialog'
   | 'gameover'
   | 'victory';
 
 export type Vec2 = { x: number; y: number };
-
 export type Rect = { x: number; y: number; w: number; h: number };
-
 export type RuneSymbol = 'moon' | 'root' | 'fire';
+
+export type DifficultyMode = 'normal' | 'veteran' | 'nightmare';
+
+export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
+
+export type EquipmentSlot = 'weapon' | 'armor' | 'relic1' | 'relic2';
+
+export type ConsumableId =
+  | 'potion'
+  | 'elixir_atk'
+  | 'lantern_oil'
+  | 'antidote'
+  | 'smoke_bomb';
+
+export type AffixKind =
+  | 'damage'
+  | 'critChance'
+  | 'maxHp'
+  | 'defense'
+  | 'poisonResist'
+  | 'moveSpeed'
+  | 'lifesteal'
+  | 'burn'
+  | 'frost'
+  | 'bleed'
+  | 'thorns'
+  | 'goldBonus'
+  | 'lanternOilSave';
+
+export interface ItemAffix {
+  kind: AffixKind;
+  value: number;
+  label: string;
+}
+
+export interface LootItem {
+  id: string;
+  name: string;
+  slot: 'weapon' | 'armor' | 'relic';
+  rarity: Rarity;
+  level: number;
+  sellValue: number;
+  icon: string;
+  desc: string;
+  affixes: ItemAffix[];
+}
+
+export type BuffKind =
+  | 'might'
+  | 'haste'
+  | 'regen'
+  | 'ward'
+  | 'antidote'
+  | 'stealth'
+  | 'poison'
+  | 'bleed'
+  | 'slow'
+  | 'burn'
+  | 'frost'
+  | 'stun'
+  | 'vulnerable';
+
+export interface StatusEffect {
+  kind: BuffKind;
+  duration: number;
+  maxDuration: number;
+  magnitude: number;
+  tickTimer?: number;
+  isDebuff: boolean;
+}
+
+export type ChestVariant = 'normal' | 'locked' | 'cursed' | 'mimic';
+
+export interface ChestRollResult {
+  rarity: Rarity;
+  gold: number;
+  shards: number;
+  keys: number;
+  consumables: Partial<Record<ConsumableId, number>>;
+  items: LootItem[];
+  triggerAmbush?: boolean;
+  triggerMimic?: boolean;
+}
+
+export interface ShopStockEntry {
+  id: string;
+  kind: 'item' | 'consumable' | 'key' | 'blessing';
+  name: string;
+  desc: string;
+  rarity: Rarity;
+  priceGold: number;
+  sold: boolean;
+  item?: LootItem;
+  consumableId?: ConsumableId;
+  qty?: number;
+  blessingKind?: BuffKind;
+  blessingDuration?: number;
+  icon: string;
+}
 
 export type SkillId =
   | 'slashWave'
@@ -27,9 +127,9 @@ export interface WeaponTierConfig {
   desc: string;
   damage: number;
   range: number;
-  arc: number; // radians
-  cooldown: number; // seconds
-  critChance: number; // 0..1
+  arc: number;
+  cooldown: number;
+  critChance: number;
   shardCost: number;
   essenceCost: number;
   color: string;
@@ -40,8 +140,8 @@ export interface ArmorTierConfig {
   name: string;
   desc: string;
   maxHpBonus: number;
-  defense: number; // flat reduction + small ratio
-  poisonResist: number; // 0..0.8
+  defense: number;
+  poisonResist: number;
   shardCost: number;
   essenceCost: number;
   color: string;
@@ -57,19 +157,28 @@ export interface SkillConfig {
   baseCooldown?: number;
   baseCost: number;
   costStep: number;
-  essenceUnlockLevel?: number;
 }
 
 export interface PlayerProgression {
-  weaponTier: number; // 0..3
-  weaponForge: number; // 0..5 extra upgrades on current weapon
-  armorTier: number; // 0..3
-  armorForge: number; // 0..5 extra upgrades on current armor
+  weaponTier: number;
+  weaponForge: number;
+  armorTier: number;
+  armorForge: number;
   skills: Record<SkillId, number>;
   shards: number;
+  gold: number;
   essence: number;
+  keys: number;
   potions: number;
   maxPotions: number;
+  consumables: Record<ConsumableId, number>;
+  inventory: LootItem[];
+  equipped: {
+    weapon: LootItem | null;
+    armor: LootItem | null;
+    relic1: LootItem | null;
+    relic2: LootItem | null;
+  };
 }
 
 export interface DerivedPlayerStats {
@@ -84,8 +193,22 @@ export interface DerivedPlayerStats {
   moveSpeed: number;
   dashCooldown: number;
   shardMultiplier: number;
+  goldMultiplier: number;
   potionHeal: number;
   lanternRadius: number;
+  lifesteal: number;
+  burnChance: number;
+  frostChance: number;
+  bleedChance: number;
+  thorns: number;
+  oilDrainMultiplier: number;
+}
+
+export interface GameSettings {
+  difficulty: DifficultyMode;
+  lanternOilEnabled: boolean;
+  weatherEnabled: boolean;
+  reducedShake: boolean;
 }
 
 export interface PlayerState {
@@ -96,10 +219,17 @@ export interface PlayerState {
   radius: number;
   angle: number;
   hp: number;
+  stamina: number;
+  maxStamina: number;
+  lanternOil: number; // 0..100
   invulnTimer: number;
   attackTimer: number;
   attackSwingTimer: number;
   attackSwingAngle: number;
+  comboStep: number; // 0, 1, 2
+  comboResetTimer: number;
+  parryTimer: number; // >0 active parry window
+  parryCooldownTimer: number;
   dashTimer: number;
   dashCooldownTimer: number;
   dashDirX: number;
@@ -114,6 +244,7 @@ export interface PlayerState {
   hitFlashTimer: number;
   stepTimer: number;
   walkCycle: number;
+  effects: StatusEffect[];
 }
 
 export type EnemyKind =
@@ -122,13 +253,20 @@ export type EnemyKind =
   | 'mireLeaper'
   | 'lanternWisp'
   | 'barkSentinel'
-  | 'shadowHusk';
+  | 'shadowHusk'
+  | 'thornArcher'
+  | 'forestShaman'
+  | 'blightBrute'
+  | 'mimic';
+
+export type EliteModifier = 'frenzied' | 'venomous' | 'armored' | 'vampiric';
 
 export type BossKind = 'gnarlroot' | 'vespera' | 'kiki';
 
 export interface EnemyEntity {
   id: string;
   kind: EnemyKind;
+  elite?: EliteModifier;
   x: number;
   y: number;
   vx: number;
@@ -139,8 +277,10 @@ export interface EnemyEntity {
   damage: number;
   speed: number;
   shardReward: number;
+  goldReward: number;
   state: 'idle' | 'chase' | 'windup' | 'attack' | 'recover' | 'stunned';
   stateTimer: number;
+  healCooldown?: number;
   hitFlashTimer: number;
   stunTimer: number;
   facing: number;
@@ -149,6 +289,7 @@ export interface EnemyEntity {
   spawnY: number;
   aggroRange: number;
   patrolPhase: number;
+  effects: StatusEffect[];
 }
 
 export interface BossEntity {
@@ -177,6 +318,7 @@ export interface BossEntity {
   enraged: boolean;
   facing: number;
   defeated: boolean;
+  effects: StatusEffect[];
 }
 
 export interface TelegraphZone {
@@ -195,6 +337,7 @@ export interface TelegraphZone {
   source: 'enemy' | 'boss';
   triggered: boolean;
   detonateLife: number;
+  appliesEffect?: BuffKind;
 }
 
 export interface Projectile {
@@ -210,6 +353,7 @@ export interface Projectile {
   owner: 'player' | 'enemy';
   piercing?: boolean;
   hitIds?: string[];
+  appliesEffect?: BuffKind;
 }
 
 export interface PickupOrb {
@@ -218,9 +362,11 @@ export interface PickupOrb {
   y: number;
   vx: number;
   vy: number;
-  kind: 'shard' | 'essence' | 'potion';
+  kind: 'shard' | 'gold' | 'essence' | 'potion' | 'key' | 'item';
   value: number;
   life: number;
+  rarity?: Rarity;
+  item?: LootItem;
 }
 
 export interface Particle {
@@ -258,12 +404,13 @@ export interface TreeObstacle {
 
 export interface Interactable {
   id: string;
-  kind: 'campfire' | 'monolith' | 'chest' | 'arena_lantern' | 'gate_portal';
+  kind: 'campfire' | 'merchant' | 'monolith' | 'chest' | 'arena_lantern';
   x: number;
   y: number;
   radius: number;
   label: string;
   opened?: boolean;
+  chestVariant?: ChestVariant;
   active?: boolean;
   timer?: number;
   title?: string;
@@ -284,7 +431,7 @@ export interface MirrorPillarNode {
   id: string;
   x: number;
   y: number;
-  angleIndex: number; // 0: right, 1: down, 2: left, 3: up
+  angleIndex: number;
   targetAngleIndex: number;
   hitByBeam: boolean;
 }
@@ -302,15 +449,12 @@ export interface SealPlateNode {
 export interface PuzzleState {
   type: 'rune_order' | 'mirror_beams' | 'element_plates';
   solved: boolean;
-  // rune_order
   targetOrder?: RuneSymbol[];
   enteredOrder?: RuneSymbol[];
   runeNodes?: RuneLanternNode[];
   resetFlash?: number;
-  // mirror_beams
   mirrors?: MirrorPillarNode[];
   beamTarget?: Vec2;
-  // element_plates
   plates?: SealPlateNode[];
   targetPlates?: RuneSymbol[];
   pressedOrder?: RuneSymbol[];
@@ -336,6 +480,7 @@ export interface LevelDefinition {
   fogTint: string;
   spawn: Vec2;
   campfirePos: Vec2;
+  merchantPos: Vec2;
   gatePos: Vec2;
   gateWidth: number;
   gateY: number;
@@ -349,7 +494,7 @@ export interface LevelDefinition {
   walls: Rect[];
   hazards: HazardZone[];
   interactables: Interactable[];
-  enemySpawns: { kind: EnemyKind; x: number; y: number }[];
+  enemySpawns: { kind: EnemyKind; x: number; y: number; elite?: EliteModifier }[];
   puzzle: PuzzleState;
   introTitle: string;
   introBody: string;
@@ -357,17 +502,21 @@ export interface LevelDefinition {
 
 export interface RunStats {
   enemiesDefeated: number;
+  elitesDefeated: number;
   bossesDefeated: number;
+  chestsOpened: number;
+  parriesLanded: number;
   damageDealt: number;
   elapsedSeconds: number;
   deaths: number;
 }
 
 export interface SaveData {
-  version: 1;
+  version: 2;
   levelIndex: number;
   progression: PlayerProgression;
   stats: RunStats;
+  settings: GameSettings;
   savedAt: string;
 }
 
@@ -384,10 +533,18 @@ export interface UISnapshot {
   levelName: string;
   hp: number;
   maxHp: number;
+  stamina: number;
+  maxStamina: number;
+  lanternOil: number;
+  comboStep: number;
+  parryActive: boolean;
   dashReadyRatio: number;
   potions: number;
   shards: number;
+  gold: number;
   essence: number;
+  keys: number;
+  consumables: Record<ConsumableId, number>;
   weaponName: string;
   objective: string;
   bossActive: boolean;
@@ -403,7 +560,10 @@ export interface UISnapshot {
     eMax: number;
     r: number;
     rMax: number;
+    parry: number;
+    parryMax: number;
   };
+  effects: StatusEffect[];
   interactPrompt: string | null;
   muted: boolean;
   lowHp: boolean;
@@ -411,5 +571,8 @@ export interface UISnapshot {
   canAdvanceLevel: boolean;
   progression: PlayerProgression;
   derivedStats: DerivedPlayerStats;
+  shopStock: ShopStockEntry[];
+  shopRerollCost: number;
+  settings: GameSettings;
   runStats: RunStats;
 }

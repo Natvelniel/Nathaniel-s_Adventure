@@ -1,7 +1,9 @@
 import { clamp, dist } from './combat';
+import { hasStatus } from './effects';
 import { spawnEnemy } from './levels';
 import type {
   BossEntity,
+  DifficultyMode,
   EnemyEntity,
   PlayerState,
   Projectile,
@@ -20,19 +22,22 @@ export interface AIContext {
   projectiles: Projectile[];
   arenaCenter: Vec2;
   arenaRadius: number;
+  difficulty: DifficultyMode;
   dt: number;
   onSound: (name: string) => void;
   onBossHint: (text: string) => void;
   onSpawnAdd: (e: EnemyEntity) => void;
+  onHealVfx: (x: number, y: number) => void;
 }
 
 export function updateEnemiesAI(ctx: AIContext): void {
-  const { player, enemies, telegraphs, projectiles, dt, onSound } = ctx;
+  const { player, enemies, telegraphs, projectiles, dt, onSound, onHealVfx } = ctx;
+  const playerStealthed = hasStatus(player.effects, 'stealth');
 
   for (const e of enemies) {
     if (e.hitFlashTimer > 0) e.hitFlashTimer -= dt;
-    if (e.stunTimer > 0) {
-      e.stunTimer -= dt;
+    if (e.stunTimer > 0 || hasStatus(e.effects, 'stun')) {
+      if (e.stunTimer > 0) e.stunTimer -= dt;
       e.state = 'stunned';
       e.vx *= 0.85;
       e.vy *= 0.85;
@@ -41,15 +46,40 @@ export function updateEnemiesAI(ctx: AIContext): void {
       e.state = 'idle';
     }
 
+    const slowMult = hasStatus(e.effects, 'frost') ? 0.55 : 1;
     const d = dist(e.x, e.y, player.x, player.y);
     const angle = Math.atan2(player.y - e.y, player.x - e.x);
     e.facing = angle;
+    const nearCampSafe = player.y > 1560 && Math.abs(player.x - ctx.arenaCenter.x) < 220;
+
+    // Shaman heals nearby wounded allies
+    if (e.kind === 'forestShaman' && e.healCooldown !== undefined) {
+      e.healCooldown -= dt;
+      if (e.healCooldown <= 0 && d < 360) {
+        let healed = false;
+        for (const ally of enemies) {
+          if (ally.hp < ally.maxHp && dist(e.x, e.y, ally.x, ally.y) < 220) {
+            ally.hp = Math.min(ally.maxHp, ally.hp + Math.round(ally.maxHp * 0.22));
+            onHealVfx(ally.x, ally.y);
+            healed = true;
+          }
+        }
+        if (healed) {
+          e.healCooldown = 4.6;
+          onSound('potion');
+        }
+      }
+    }
+
+    if (playerStealthed || nearCampSafe) {
+      e.state = 'idle';
+    }
 
     if (e.state === 'idle') {
       e.patrolPhase += dt * 1.1;
-      e.vx = Math.cos(e.patrolPhase) * 20;
-      e.vy = Math.sin(e.patrolPhase * 0.8) * 16;
-      if (d < e.aggroRange) {
+      e.vx = Math.cos(e.patrolPhase) * 20 * slowMult;
+      e.vy = Math.sin(e.patrolPhase * 0.8) * 16 * slowMult;
+      if (!playerStealthed && !nearCampSafe && d < e.aggroRange) {
         e.state = 'chase';
       }
       continue;
@@ -57,38 +87,48 @@ export function updateEnemiesAI(ctx: AIContext): void {
 
     if (e.state === 'chase') {
       const stopDist =
-        e.kind === 'lanternWisp' || e.kind === 'sporeBeetle'
-          ? 200
-          : e.kind === 'mireLeaper'
-            ? 145
-            : e.kind === 'barkSentinel'
-              ? 68
-              : 54;
+        e.kind === 'thornArcher'
+          ? 240
+          : e.kind === 'lanternWisp' || e.kind === 'sporeBeetle' || e.kind === 'forestShaman'
+            ? 200
+            : e.kind === 'mireLeaper'
+              ? 145
+              : e.kind === 'barkSentinel' || e.kind === 'blightBrute'
+                ? 72
+                : 54;
 
       if (d > stopDist) {
-        e.vx = Math.cos(angle) * e.speed;
-        e.vy = Math.sin(angle) * e.speed;
+        e.vx = Math.cos(angle) * e.speed * slowMult;
+        e.vy = Math.sin(angle) * e.speed * slowMult;
       } else {
         e.vx *= 0.7;
         e.vy *= 0.7;
         e.state = 'windup';
         e.attackTarget = { x: player.x, y: player.y };
-        e.stateTimer = e.kind === 'barkSentinel' ? 0.68 : e.kind === 'mireLeaper' ? 0.55 : 0.44;
+        e.stateTimer =
+          e.kind === 'barkSentinel' || e.kind === 'blightBrute'
+            ? 0.68
+            : e.kind === 'mireLeaper'
+              ? 0.55
+              : e.kind === 'thornArcher'
+                ? 0.52
+                : 0.44;
 
-        if (e.kind === 'barkSentinel') {
+        if (e.kind === 'barkSentinel' || e.kind === 'blightBrute') {
           telegraphs.push({
             id: nextId('tel'),
             kind: 'circle',
             x: player.x,
             y: player.y,
-            radius: 62,
+            radius: e.kind === 'blightBrute' ? 70 : 62,
             timer: 0,
-            duration: 0.68,
+            duration: e.stateTimer,
             damage: e.damage,
-            color: '#ff7d52',
+            color: e.kind === 'blightBrute' ? '#ff556e' : '#ff7d52',
             source: 'enemy',
             triggered: false,
             detonateLife: 0.2,
+            appliesEffect: e.kind === 'blightBrute' ? 'bleed' : undefined,
           });
         } else if (e.kind === 'mireLeaper') {
           telegraphs.push({
@@ -117,9 +157,22 @@ export function updateEnemiesAI(ctx: AIContext): void {
       if (e.stateTimer <= 0) {
         e.state = 'attack';
         e.stateTimer = 0.22;
-        if (e.kind === 'sporeBeetle' || e.kind === 'lanternWisp') {
-          const speed = e.kind === 'lanternWisp' ? 280 : 210;
-          const color = e.kind === 'lanternWisp' ? '#7cf7ff' : '#f5b867';
+        if (
+          e.kind === 'sporeBeetle' ||
+          e.kind === 'lanternWisp' ||
+          e.kind === 'thornArcher' ||
+          e.kind === 'forestShaman'
+        ) {
+          const speed =
+            e.kind === 'thornArcher' ? 350 : e.kind === 'lanternWisp' ? 280 : 215;
+          const color =
+            e.kind === 'thornArcher'
+              ? '#e3f57d'
+              : e.kind === 'forestShaman'
+                ? '#6effb5'
+                : e.kind === 'lanternWisp'
+                  ? '#7cf7ff'
+                  : '#f5b867';
           const count = e.kind === 'sporeBeetle' ? 3 : 1;
           for (let i = 0; i < count; i++) {
             const spread = count === 1 ? 0 : (i - 1) * 0.28;
@@ -129,11 +182,15 @@ export function updateEnemiesAI(ctx: AIContext): void {
               y: e.y,
               vx: Math.cos(angle + spread) * speed,
               vy: Math.sin(angle + spread) * speed,
-              radius: e.kind === 'lanternWisp' ? 8 : 7,
+              radius: e.kind === 'thornArcher' ? 6 : 8,
               damage: e.damage,
               life: 2.1,
               color,
               owner: 'enemy',
+              appliesEffect:
+                e.elite === 'venomous' || e.kind === 'thornArcher'
+                  ? 'poison'
+                  : undefined,
             });
           }
           onSound('enemyShoot');
@@ -141,9 +198,13 @@ export function updateEnemiesAI(ctx: AIContext): void {
           e.x = e.attackTarget.x;
           e.y = e.attackTarget.y;
           onSound('slam');
-        } else if (e.kind === 'mossStalker' || e.kind === 'shadowHusk') {
-          e.vx = Math.cos(angle) * (e.speed * 2.5);
-          e.vy = Math.sin(angle) * (e.speed * 2.5);
+        } else if (
+          e.kind === 'mossStalker' ||
+          e.kind === 'shadowHusk' ||
+          e.kind === 'mimic'
+        ) {
+          e.vx = Math.cos(angle) * (e.speed * 2.55 * slowMult);
+          e.vy = Math.sin(angle) * (e.speed * 2.55 * slowMult);
           onSound('enemyLunge');
         }
       }
@@ -154,7 +215,7 @@ export function updateEnemiesAI(ctx: AIContext): void {
       e.stateTimer -= dt;
       if (e.stateTimer <= 0) {
         e.state = 'recover';
-        e.stateTimer = 0.65;
+        e.stateTimer = e.kind === 'thornArcher' ? 0.85 : 0.65;
       }
       continue;
     }
@@ -171,10 +232,28 @@ export function updateEnemiesAI(ctx: AIContext): void {
 }
 
 export function updateBossAI(ctx: AIContext): void {
-  const { boss, player, telegraphs, projectiles, arenaCenter, arenaRadius, dt, onSound, onBossHint, onSpawnAdd } = ctx;
+  const {
+    boss,
+    player,
+    telegraphs,
+    projectiles,
+    arenaCenter,
+    arenaRadius,
+    difficulty,
+    dt,
+    onSound,
+    onBossHint,
+    onSpawnAdd,
+  } = ctx;
   if (!boss || boss.defeated || boss.state === 'dormant') return;
 
   if (boss.hitFlashTimer > 0) boss.hitFlashTimer -= dt;
+  if (hasStatus(boss.effects, 'stun')) {
+    boss.vx *= 0.82;
+    boss.vy *= 0.82;
+    return;
+  }
+
   if (boss.revealTimer > 0) {
     boss.revealTimer -= dt;
     if (boss.revealTimer <= 0 && boss.kind === 'vespera' && boss.enraged) {
@@ -183,7 +262,6 @@ export function updateBossAI(ctx: AIContext): void {
     }
   }
 
-  // Trigger phase 2 at 50% HP
   const hpRatio = boss.hp / boss.maxHp;
   if (boss.phase === 1 && hpRatio <= 0.5) {
     boss.phase = 2;
@@ -198,16 +276,17 @@ export function updateBossAI(ctx: AIContext): void {
       onBossHint('Vespera bersembunyi! Nyalakan Lentera Arena (F) atau tekan Suar (E)!');
     } else {
       onBossHint('FASE 2 — Kiki memanggil bayangan & gelombang kejut!');
-      onSpawnAdd(spawnEnemy('shadowHusk', arenaCenter.x - 160, arenaCenter.y + 40, nextId('add')));
-      onSpawnAdd(spawnEnemy('shadowHusk', arenaCenter.x + 160, arenaCenter.y + 40, nextId('add')));
+      onSpawnAdd(spawnEnemy('shadowHusk', arenaCenter.x - 160, arenaCenter.y + 40, nextId('add'), 'frenzied', difficulty));
+      onSpawnAdd(spawnEnemy('shadowHusk', arenaCenter.x + 160, arenaCenter.y + 40, nextId('add'), undefined, difficulty));
     }
   }
 
+  const slowMult = hasStatus(boss.effects, 'frost') ? 0.7 : 1;
   const angle = Math.atan2(player.y - boss.y, player.x - boss.x);
   boss.facing = angle;
 
   if (boss.state === 'chase') {
-    const chaseSpeed = boss.enraged ? boss.speed * 1.12 : boss.speed;
+    const chaseSpeed = (boss.enraged ? boss.speed * 1.12 : boss.speed) * slowMult;
     boss.vx = Math.cos(angle) * chaseSpeed * 0.72;
     boss.vy = Math.sin(angle) * chaseSpeed * 0.72;
     boss.patternCooldown -= dt;
@@ -234,13 +313,9 @@ export function updateBossAI(ctx: AIContext): void {
     if (boss.stateTimer <= 0) {
       boss.state = 'attack';
       boss.stateTimer = 0.28;
-      if (boss.kind === 'gnarlroot') {
-        executeGnarlrootFire(boss, player, projectiles, onSound);
-      } else if (boss.kind === 'vespera') {
-        executeVesperaFire(boss, player, projectiles, arenaCenter, arenaRadius, onSound);
-      } else {
-        executeKikiFire(boss, player, projectiles, onSound);
-      }
+      if (boss.kind === 'gnarlroot') executeGnarlrootFire(boss, player, projectiles, onSound);
+      else if (boss.kind === 'vespera') executeVesperaFire(boss, player, projectiles, arenaCenter, arenaRadius, onSound);
+      else executeKikiFire(boss, player, projectiles, onSound);
     }
     return;
   }
@@ -273,7 +348,6 @@ function executeGnarlrootWindup(
   arenaRadius: number
 ): void {
   if (boss.attackPattern === 0) {
-    // Root eruptions under player + random spots
     const count = boss.enraged ? 5 : 3;
     boss.stateTimer = boss.enraged ? 0.78 : 0.92;
     for (let i = 0; i < count; i++) {
@@ -292,10 +366,10 @@ function executeGnarlrootWindup(
         source: 'boss',
         triggered: false,
         detonateLife: 0.25,
+        appliesEffect: 'bleed',
       });
     }
   } else if (boss.attackPattern === 1) {
-    // Heavy slam ring around boss
     boss.stateTimer = 0.78;
     telegraphs.push({
       id: nextId('btel'),
@@ -312,7 +386,6 @@ function executeGnarlrootWindup(
       detonateLife: 0.26,
     });
   } else {
-    // Thorn volley
     boss.stateTimer = 0.65;
   }
 }
@@ -339,6 +412,7 @@ function executeGnarlrootFire(
         life: 2.3,
         color: '#7ef078',
         owner: 'enemy',
+        appliesEffect: 'poison',
       });
     }
     onSound('enemyShoot');
@@ -356,7 +430,6 @@ function executeVesperaWindup(
   onBossHint: (text: string) => void
 ): void {
   if (boss.attackPattern === 0) {
-    // Teleport mist strike
     boss.stateTimer = 0.75;
     telegraphs.push({
       id: nextId('btel'),
@@ -371,6 +444,7 @@ function executeVesperaWindup(
       source: 'boss',
       triggered: false,
       detonateLife: 0.22,
+      appliesEffect: 'slow',
     });
   } else if (boss.attackPattern === 1) {
     boss.stateTimer = 0.65;
@@ -378,7 +452,6 @@ function executeVesperaWindup(
       onBossHint('Gunakan Lentera Arena (F) atau skill Suar (E) untuk menyingkap Vespera!');
     }
   } else {
-    // Dual mist beams
     boss.stateTimer = 0.78;
     const angle = Math.atan2(player.y - boss.y, player.x - boss.x);
     telegraphs.push({
@@ -410,7 +483,6 @@ function executeVesperaFire(
   onSound: (name: string) => void
 ): void {
   if (boss.attackPattern === 0) {
-    // Teleport to random spot in arena
     const a = Math.random() * Math.PI * 2;
     const r = 90 + Math.random() * (arenaRadius - 150);
     boss.x = arenaCenter.x + Math.cos(a) * r;
@@ -451,7 +523,6 @@ function executeKikiWindup(
   arenaRadius: number
 ): void {
   if (boss.attackPattern === 0) {
-    // Void meteor circles
     const count = boss.enraged ? 6 : 4;
     boss.stateTimer = boss.enraged ? 0.72 : 0.85;
     for (let i = 0; i < count; i++) {
@@ -470,10 +541,10 @@ function executeKikiWindup(
         source: 'boss',
         triggered: false,
         detonateLife: 0.24,
+        appliesEffect: 'bleed',
       });
     }
   } else if (boss.attackPattern === 1) {
-    // Expanding shockwave / slash line
     boss.stateTimer = 0.7;
     const angle = Math.atan2(player.y - boss.y, player.x - boss.x);
     for (const offset of boss.enraged ? [-0.25, 0, 0.25] : [0]) {

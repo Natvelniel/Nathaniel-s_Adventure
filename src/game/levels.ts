@@ -1,7 +1,9 @@
-import { ENEMY_BASE_STATS } from './config';
+import { DIFFICULTY_META, ELITE_META, ENEMY_BASE_STATS } from './config';
 import type {
   BossEntity,
   BossKind,
+  DifficultyMode,
+  EliteModifier,
   EnemyEntity,
   EnemyKind,
   LevelDefinition,
@@ -27,7 +29,6 @@ function createTreesWithClearance(
     return s / 4294967296;
   };
 
-  // Border trees around map edges
   const step = 92;
   for (let x = 28; x <= width - 28; x += step) {
     trees.push({
@@ -66,7 +67,6 @@ function createTreesWithClearance(
     });
   }
 
-  // Divider wall line of dense trees except gate gap
   for (let x = 70; x <= width - 70; x += 72) {
     if (Math.abs(x - gateX) < gateWidth * 0.62) continue;
     trees.push({
@@ -79,7 +79,6 @@ function createTreesWithClearance(
     });
   }
 
-  // Interior atmospheric trees (respecting clear zones)
   let attempts = 0;
   while (trees.length < count + 120 && attempts < 700) {
     attempts++;
@@ -103,23 +102,37 @@ function createTreesWithClearance(
   return trees;
 }
 
-export function spawnEnemy(kind: EnemyKind, x: number, y: number, id: string): EnemyEntity {
+export function spawnEnemy(
+  kind: EnemyKind,
+  x: number,
+  y: number,
+  id: string,
+  elite?: EliteModifier,
+  difficulty: DifficultyMode = 'normal'
+): EnemyEntity {
   const s = ENEMY_BASE_STATS[kind];
+  const dm = DIFFICULTY_META[difficulty];
+  const em = elite ? ELITE_META[elite] : null;
+  const maxHp = Math.round(s.hp * dm.enemyHpMult * (em?.hpMult ?? 1));
+
   return {
     id,
     kind,
+    elite,
     x,
     y,
     vx: 0,
     vy: 0,
-    radius: s.radius,
-    hp: s.hp,
-    maxHp: s.hp,
-    damage: s.damage,
-    speed: s.speed,
-    shardReward: s.shardReward,
+    radius: elite ? s.radius + 4 : s.radius,
+    hp: maxHp,
+    maxHp,
+    damage: Math.round(s.damage * dm.enemyDmgMult * (em?.dmgMult ?? 1)),
+    speed: s.speed * (em?.speedMult ?? 1),
+    shardReward: Math.round(s.shardReward * (elite ? 1.9 : 1)),
+    goldReward: Math.round(s.goldReward * dm.goldMult * (elite ? 2.2 : 1)),
     state: 'idle',
     stateTimer: 0,
+    healCooldown: kind === 'forestShaman' ? 3.5 : undefined,
     hitFlashTimer: 0,
     stunTimer: 0,
     facing: Math.PI * 0.5,
@@ -127,11 +140,18 @@ export function spawnEnemy(kind: EnemyKind, x: number, y: number, id: string): E
     spawnY: y,
     aggroRange: s.aggroRange,
     patrolPhase: Math.random() * Math.PI * 2,
+    effects: [],
   };
 }
 
-export function createBoss(kind: BossKind, center: Vec2): BossEntity {
+export function createBoss(
+  kind: BossKind,
+  center: Vec2,
+  difficulty: DifficultyMode = 'normal'
+): BossEntity {
+  const dm = DIFFICULTY_META[difficulty];
   if (kind === 'gnarlroot') {
+    const hp = Math.round(480 * dm.enemyHpMult);
     return {
       id: 'boss-gnarlroot',
       kind,
@@ -142,9 +162,9 @@ export function createBoss(kind: BossKind, center: Vec2): BossEntity {
       vx: 0,
       vy: 0,
       radius: 42,
-      hp: 460,
-      maxHp: 460,
-      damage: 22,
+      hp,
+      maxHp: hp,
+      damage: Math.round(22 * dm.enemyDmgMult),
       speed: 98,
       phase: 1,
       state: 'dormant',
@@ -158,9 +178,11 @@ export function createBoss(kind: BossKind, center: Vec2): BossEntity {
       enraged: false,
       facing: Math.PI / 2,
       defeated: false,
+      effects: [],
     };
   }
   if (kind === 'vespera') {
+    const hp = Math.round(620 * dm.enemyHpMult);
     return {
       id: 'boss-vespera',
       kind,
@@ -171,9 +193,9 @@ export function createBoss(kind: BossKind, center: Vec2): BossEntity {
       vx: 0,
       vy: 0,
       radius: 34,
-      hp: 590,
-      maxHp: 590,
-      damage: 26,
+      hp,
+      maxHp: hp,
+      damage: Math.round(26 * dm.enemyDmgMult),
       speed: 122,
       phase: 1,
       state: 'dormant',
@@ -187,8 +209,10 @@ export function createBoss(kind: BossKind, center: Vec2): BossEntity {
       enraged: false,
       facing: Math.PI / 2,
       defeated: false,
+      effects: [],
     };
   }
+  const hp = Math.round(900 * dm.enemyHpMult);
   return {
     id: 'boss-kiki',
     kind: 'kiki',
@@ -199,9 +223,9 @@ export function createBoss(kind: BossKind, center: Vec2): BossEntity {
     vx: 0,
     vy: 0,
     radius: 40,
-    hp: 860,
-    maxHp: 860,
-    damage: 32,
+    hp,
+    maxHp: hp,
+    damage: Math.round(32 * dm.enemyDmgMult),
     speed: 138,
     phase: 1,
     state: 'dormant',
@@ -215,6 +239,7 @@ export function createBoss(kind: BossKind, center: Vec2): BossEntity {
     enraged: false,
     facing: Math.PI / 2,
     defeated: false,
+    effects: [],
   };
 }
 
@@ -234,7 +259,8 @@ function buildLevel1(): LevelDefinition {
   const gateWidth = 170;
   const arenaCenter = { x: width / 2, y: 400 };
   const spawn = { x: width / 2, y: 1710 };
-  const campfirePos = { x: width / 2 - 110, y: 1620 };
+  const campfirePos = { x: width / 2 - 120, y: 1620 };
+  const merchantPos = { x: width / 2 + 125, y: 1625 };
 
   const trees = createTreesWithClearance(
     width,
@@ -244,13 +270,16 @@ function buildLevel1(): LevelDefinition {
     gateWidth,
     [
       { x: arenaCenter.x, y: arenaCenter.y, r: 320 },
-      { x: spawn.x, y: spawn.y, r: 220 },
+      { x: spawn.x, y: spawn.y, r: 230 },
       { x: campfirePos.x, y: campfirePos.y, r: 160 },
-      { x: width / 2, y: 1300, r: 190 }, // monolith plaza
-      { x: 420, y: 1120, r: 150 }, // moon lantern
-      { x: 800, y: 980, r: 150 }, // root lantern
-      { x: 1180, y: 1120, r: 150 }, // fire lantern
-      { x: 1310, y: 1520, r: 130 }, // secret chest
+      { x: merchantPos.x, y: merchantPos.y, r: 140 },
+      { x: width / 2, y: 1300, r: 190 },
+      { x: 420, y: 1120, r: 150 },
+      { x: 800, y: 980, r: 150 },
+      { x: 1180, y: 1120, r: 150 },
+      { x: 1310, y: 1520, r: 130 },
+      { x: 260, y: 1440, r: 130 },
+      { x: 1290, y: 950, r: 130 },
       { x: gateX, y: gateY + 90, r: 150 },
     ],
     101,
@@ -270,6 +299,7 @@ function buildLevel1(): LevelDefinition {
     fogTint: '#07110e',
     spawn,
     campfirePos,
+    merchantPos,
     gatePos: { x: gateX, y: gateY },
     gateWidth,
     gateY,
@@ -289,7 +319,15 @@ function buildLevel1(): LevelDefinition {
         x: campfirePos.x,
         y: campfirePos.y,
         radius: 34,
-        label: 'Istirahat & Upgrade (Api Unggun)',
+        label: 'Api Unggun · Upgrade, Pulihkan & Isi Minyak',
+      },
+      {
+        id: 'shop-1',
+        kind: 'merchant',
+        x: merchantPos.x,
+        y: merchantPos.y,
+        radius: 30,
+        label: 'Toko Kaelen (Beli/Jual Item & Buff)',
       },
       {
         id: 'mono-1',
@@ -299,27 +337,48 @@ function buildLevel1(): LevelDefinition {
         radius: 30,
         label: 'Baca Prasasti Rune',
         title: 'Prasasti Penjaga Pertama',
-        body: 'Gerbang akar menuju Gnarlroot hanya terbuka bagi yang membangunkan ketiga lentera dalam urutan yang ditulis oleh malam: ketika Bulan terbit di barat, Akar mencengkeram pusat, dan Api berkobar di timur.',
+        body: 'Gerbang akar menuju Gnarlroot hanya terbuka bagi yang membangunkan ketiga lentera dalam urutan malam: Bulan di barat, Akar di tengah, lalu Api di timur.',
         symbols: ['moon', 'root', 'fire'],
       },
       {
-        id: 'chest-1',
+        id: 'chest-1a',
         kind: 'chest',
+        chestVariant: 'normal',
         x: 1310,
         y: 1520,
         radius: 26,
-        label: 'Buka Peti Tersembunyi',
+        label: 'Buka Peti Kayu (Rarity Acak)',
+        opened: false,
+      },
+      {
+        id: 'chest-1b',
+        kind: 'chest',
+        chestVariant: 'locked',
+        x: 260,
+        y: 1440,
+        radius: 26,
+        label: 'Buka Peti Terkunci (1 Kunci Berkarat)',
+        opened: false,
+      },
+      {
+        id: 'chest-1c',
+        kind: 'chest',
+        chestVariant: 'cursed',
+        x: 1290,
+        y: 950,
+        radius: 26,
+        label: 'Buka Peti Terkutuk (Rare+ · Ambush!)',
         opened: false,
       },
     ],
     enemySpawns: [
-      { kind: 'mossStalker', x: 560, y: 1470 },
-      { kind: 'mossStalker', x: 1030, y: 1490 },
+      { kind: 'mossStalker', x: 560, y: 1410 },
+      { kind: 'thornArcher', x: 1050, y: 1420 },
       { kind: 'sporeBeetle', x: 460, y: 1220 },
-      { kind: 'mossStalker', x: 1120, y: 1250 },
+      { kind: 'mossStalker', x: 1120, y: 1250, elite: 'frenzied' },
       { kind: 'sporeBeetle', x: 780, y: 1110 },
-      { kind: 'mossStalker', x: 640, y: 990 },
-      { kind: 'sporeBeetle', x: 960, y: 970 },
+      { kind: 'thornArcher', x: 640, y: 990 },
+      { kind: 'mossStalker', x: 960, y: 970, elite: 'venomous' },
       { kind: 'mossStalker', x: 1280, y: 1430 },
     ],
     puzzle: {
@@ -336,7 +395,7 @@ function buildLevel1(): LevelDefinition {
     },
     introTitle: 'Bagian I — Whispering Canopy',
     introBody:
-      'Kabut tebal menutup jalan pulang. Kompas Nathaniel berputar tanpa arah. Di kejauhan, lentera-lentera batu tua berpendar redup—seolah menunggu seseorang yang cukup berani untuk menghidupkannya.',
+      'Kabut tebal menutup jalan pulang. Di dekat api unggun, pengembara bernama Kaelen menawarkan perbekalan. Nyalakan 3 Lentera Rune, waspadai peti terkutuk, dan kuasai Parry (Klik Kanan / C)!',
   };
 }
 
@@ -348,7 +407,8 @@ function buildLevel2(): LevelDefinition {
   const gateWidth = 170;
   const arenaCenter = { x: width / 2, y: 410 };
   const spawn = { x: width / 2, y: 1790 };
-  const campfirePos = { x: width / 2 - 120, y: 1690 };
+  const campfirePos = { x: width / 2 - 125, y: 1690 };
+  const merchantPos = { x: width / 2 + 125, y: 1695 };
 
   const trees = createTreesWithClearance(
     width,
@@ -358,14 +418,17 @@ function buildLevel2(): LevelDefinition {
     gateWidth,
     [
       { x: arenaCenter.x, y: arenaCenter.y, r: 325 },
-      { x: spawn.x, y: spawn.y, r: 220 },
+      { x: spawn.x, y: spawn.y, r: 230 },
       { x: campfirePos.x, y: campfirePos.y, r: 160 },
-      { x: 350, y: 1300, r: 130 }, // light source
-      { x: 560, y: 1300, r: 150 }, // mirror 1
-      { x: 560, y: 1040, r: 150 }, // mirror 2
-      { x: 825, y: 1040, r: 160 }, // mirror 3
-      { x: 825, y: 1450, r: 160 }, // monolith
-      { x: 1340, y: 1340, r: 140 }, // chest
+      { x: merchantPos.x, y: merchantPos.y, r: 140 },
+      { x: 350, y: 1300, r: 130 },
+      { x: 560, y: 1300, r: 150 },
+      { x: 560, y: 1040, r: 150 },
+      { x: 825, y: 1040, r: 160 },
+      { x: 825, y: 1450, r: 160 },
+      { x: 1340, y: 1340, r: 140 },
+      { x: 260, y: 1640, r: 130 },
+      { x: 1360, y: 970, r: 130 },
       { x: gateX, y: gateY + 80, r: 160 },
     ],
     202,
@@ -385,6 +448,7 @@ function buildLevel2(): LevelDefinition {
     fogTint: '#061014',
     spawn,
     campfirePos,
+    merchantPos,
     gatePos: { x: gateX, y: gateY },
     gateWidth,
     gateY,
@@ -397,10 +461,10 @@ function buildLevel2(): LevelDefinition {
     trees,
     walls: [],
     hazards: [
-      { x: 240, y: 1460, w: 300, h: 160, kind: 'poison' },
-      { x: 1030, y: 1120, w: 280, h: 190, kind: 'poison' },
-      { x: 1060, y: 1480, w: 250, h: 160, kind: 'poison' },
-      { x: 240, y: 900, w: 210, h: 200, kind: 'water' },
+      { x: 240, y: 1460, w: 300, h: 140, kind: 'poison' },
+      { x: 1030, y: 1120, w: 280, h: 180, kind: 'poison' },
+      { x: 1060, y: 1480, w: 250, h: 150, kind: 'poison' },
+      { x: 240, y: 900, w: 210, h: 190, kind: 'water' },
     ],
     interactables: [
       {
@@ -409,7 +473,15 @@ function buildLevel2(): LevelDefinition {
         x: campfirePos.x,
         y: campfirePos.y,
         radius: 34,
-        label: 'Istirahat & Upgrade (Api Unggun)',
+        label: 'Api Unggun · Upgrade, Pulihkan & Isi Minyak',
+      },
+      {
+        id: 'shop-2',
+        kind: 'merchant',
+        x: merchantPos.x,
+        y: merchantPos.y,
+        radius: 30,
+        label: 'Toko Kaelen (Beli/Jual Item & Buff)',
       },
       {
         id: 'mono-2',
@@ -419,18 +491,38 @@ function buildLevel2(): LevelDefinition {
         radius: 30,
         label: 'Baca Prasasti Rawa',
         title: 'Prasasti Sinar Rawa',
-        body: 'Kabut rawa membutakan mata. Arahkan sinar suci dari sumber di barat (kiri) melewati 3 Pilar Cermin: naik ke utara, berbelok ke timur, lalu tembak lurus ke Mata Gerbang di utara. Hindari genangan racun hijau!',
+        body: 'Arahkan sinar suci dari sumber di barat melewati 3 Pilar Cermin: naik ke utara, belok timur, lalu tembak lurus ke Mata Gerbang di utara. Siapkan Penawar Rawa (4)!',
       },
       {
-        id: 'chest-2',
+        id: 'chest-2a',
         kind: 'chest',
+        chestVariant: 'mimic',
         x: 1340,
         y: 1340,
         radius: 26,
         label: 'Buka Peti Rawa',
         opened: false,
       },
-      // 3 Arena lanterns for revealing Vespera
+      {
+        id: 'chest-2b',
+        kind: 'chest',
+        chestVariant: 'locked',
+        x: 260,
+        y: 1640,
+        radius: 26,
+        label: 'Buka Peti Terkunci (1 Kunci Berkarat)',
+        opened: false,
+      },
+      {
+        id: 'chest-2c',
+        kind: 'chest',
+        chestVariant: 'cursed',
+        x: 1360,
+        y: 970,
+        radius: 26,
+        label: 'Buka Peti Terkutuk (Rare+ · Ambush!)',
+        opened: false,
+      },
       {
         id: 'al-1',
         kind: 'arena_lantern',
@@ -465,19 +557,18 @@ function buildLevel2(): LevelDefinition {
     enemySpawns: [
       { kind: 'mireLeaper', x: 640, y: 1520 },
       { kind: 'lanternWisp', x: 1020, y: 1560 },
-      { kind: 'mireLeaper', x: 460, y: 1180 },
-      { kind: 'lanternWisp', x: 680, y: 1180 },
-      { kind: 'mireLeaper', x: 960, y: 1260 },
-      { kind: 'lanternWisp', x: 1180, y: 1010 },
+      { kind: 'forestShaman', x: 480, y: 1180, elite: 'armored' },
+      { kind: 'mireLeaper', x: 680, y: 1180 },
+      { kind: 'thornArcher', x: 960, y: 1260 },
+      { kind: 'lanternWisp', x: 1180, y: 1010, elite: 'vampiric' },
       { kind: 'mireLeaper', x: 670, y: 950 },
-      { kind: 'lanternWisp', x: 980, y: 930 },
+      { kind: 'forestShaman', x: 980, y: 930 },
     ],
     puzzle: {
       type: 'mirror_beams',
       solved: false,
       beamTarget: { x: 825, y: 840 },
       mirrors: [
-        // Source is west of mirror 1; target path: M1 UP (3) -> M2 RIGHT (0) -> M3 UP (3) -> Gate Eye
         { id: 'mir-1', x: 560, y: 1300, angleIndex: 1, targetAngleIndex: 3, hitByBeam: true },
         { id: 'mir-2', x: 560, y: 1040, angleIndex: 2, targetAngleIndex: 0, hitByBeam: false },
         { id: 'mir-3', x: 825, y: 1040, angleIndex: 1, targetAngleIndex: 3, hitByBeam: false },
@@ -485,7 +576,7 @@ function buildLevel2(): LevelDefinition {
     },
     introTitle: 'Bagian II — Hollow Marsh',
     introBody:
-      'Setelah Gnarlroot tumbang, hutan membuka lorong menuju rawa berpendar pucat. Di sini air beracun mendesis pelan, dan kabut menyembunyikan sosok yang suka mempermainkan cahaya.',
+      'Rawa beracun memanggil para Shaman dan Pemangsa kabut. Tidak semua peti di rawa bisa dipercaya—beberapa mungkin lapar!',
   };
 }
 
@@ -497,7 +588,8 @@ function buildLevel3(): LevelDefinition {
   const gateWidth = 190;
   const arenaCenter = { x: width / 2, y: 420 };
   const spawn = { x: width / 2, y: 1870 };
-  const campfirePos = { x: width / 2 - 125, y: 1760 };
+  const campfirePos = { x: width / 2 - 130, y: 1760 };
+  const merchantPos = { x: width / 2 + 130, y: 1760 };
 
   const trees = createTreesWithClearance(
     width,
@@ -509,11 +601,14 @@ function buildLevel3(): LevelDefinition {
       { x: arenaCenter.x, y: arenaCenter.y, r: 345 },
       { x: spawn.x, y: spawn.y, r: 230 },
       { x: campfirePos.x, y: campfirePos.y, r: 165 },
-      { x: width / 2, y: 1470, r: 210 }, // monolith
-      { x: 470, y: 1220, r: 165 }, // fire plate
-      { x: 850, y: 1070, r: 165 }, // moon plate
-      { x: 1230, y: 1220, r: 165 }, // root plate
-      { x: 310, y: 1580, r: 140 }, // chest
+      { x: merchantPos.x, y: merchantPos.y, r: 140 },
+      { x: width / 2, y: 1470, r: 210 },
+      { x: 470, y: 1220, r: 165 },
+      { x: 850, y: 1070, r: 165 },
+      { x: 1230, y: 1220, r: 165 },
+      { x: 310, y: 1580, r: 140 },
+      { x: 1390, y: 1540, r: 140 },
+      { x: 1370, y: 1000, r: 140 },
       { x: gateX, y: gateY + 95, r: 160 },
     ],
     303,
@@ -533,6 +628,7 @@ function buildLevel3(): LevelDefinition {
     fogTint: '#0c0816',
     spawn,
     campfirePos,
+    merchantPos,
     gatePos: { x: gateX, y: gateY },
     gateWidth,
     gateY,
@@ -555,7 +651,15 @@ function buildLevel3(): LevelDefinition {
         x: campfirePos.x,
         y: campfirePos.y,
         radius: 34,
-        label: 'Istirahat & Upgrade (Api Unggun)',
+        label: 'Api Unggun · Upgrade, Pulihkan & Isi Minyak',
+      },
+      {
+        id: 'shop-3',
+        kind: 'merchant',
+        x: merchantPos.x,
+        y: merchantPos.y,
+        radius: 30,
+        label: 'Toko Kaelen (Beli/Jual Item & Buff)',
       },
       {
         id: 'mono-3',
@@ -565,27 +669,48 @@ function buildLevel3(): LevelDefinition {
         radius: 30,
         label: 'Baca Prasasti Jantung',
         title: 'Segel Terakhir Kiki',
-        body: 'Injak 3 Pelat Segel untuk membangunkan altar terakhir: nyalakan API keberanian dahulu, dinginkan dengan BULAN, lalu ikat kembali dengan AKAR.',
+        body: 'Injak 3 Pelat Segel untuk membangunkan altar terakhir: API keberanian dahulu, dinginkan dengan BULAN, lalu ikat kembali dengan AKAR.',
         symbols: ['fire', 'moon', 'root'],
       },
       {
-        id: 'chest-3',
+        id: 'chest-3a',
         kind: 'chest',
+        chestVariant: 'cursed',
         x: 310,
         y: 1580,
         radius: 26,
-        label: 'Buka Peti Kuil',
+        label: 'Buka Peti Terkutuk (Rare+ · Ambush!)',
+        opened: false,
+      },
+      {
+        id: 'chest-3b',
+        kind: 'chest',
+        chestVariant: 'locked',
+        x: 1390,
+        y: 1540,
+        radius: 26,
+        label: 'Buka Peti Terkunci (1 Kunci Berkarat)',
+        opened: false,
+      },
+      {
+        id: 'chest-3c',
+        kind: 'chest',
+        chestVariant: 'normal',
+        x: 1370,
+        y: 1000,
+        radius: 26,
+        label: 'Buka Peti Kuil (Rarity Acak)',
         opened: false,
       },
     ],
     enemySpawns: [
       { kind: 'barkSentinel', x: 640, y: 1590 },
-      { kind: 'shadowHusk', x: 1060, y: 1580 },
+      { kind: 'blightBrute', x: 1060, y: 1580, elite: 'armored' },
       { kind: 'shadowHusk', x: 470, y: 1320 },
-      { kind: 'barkSentinel', x: 850, y: 1250 },
+      { kind: 'forestShaman', x: 850, y: 1250, elite: 'frenzied' },
       { kind: 'shadowHusk', x: 1230, y: 1310 },
-      { kind: 'barkSentinel', x: 680, y: 980 },
-      { kind: 'shadowHusk', x: 1020, y: 980 },
+      { kind: 'blightBrute', x: 680, y: 980 },
+      { kind: 'thornArcher', x: 1020, y: 980, elite: 'vampiric' },
     ],
     puzzle: {
       type: 'element_plates',
@@ -601,6 +726,6 @@ function buildLevel3(): LevelDefinition {
     },
     introTitle: 'Bagian III — Heart of Kiki',
     introBody:
-      'Akar-akar batu melingkari kuil kuno yang berdenyut ungu. Di balik gerbang utara, roh penjaga hutan yang dulu melindungi Kiki Forest kini menunggu Nathaniel untuk mengakhiri kutukan.',
+      'Jantung hutan berdenyut ungu di balik gerbang utara. Kaelen menunggumu untuk terakhir kalinya—lengkapi perlengkapan Legendary, beli Berkah Api, dan akhiri kutukan Kiki!',
   };
 }
