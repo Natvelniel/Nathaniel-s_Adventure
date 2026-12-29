@@ -1114,3 +1114,293 @@ dialog::backdrop {
   25% { transform: translateX(-4px); }
   75% { transform: translateX(4px); }
 }
+
+/* ================= v5.0 PARTY BAR, JRPG DIALOGUE, BOSS INTRO & CODEX ================= */
+.title-crest {
+  font-size: 32px;
+  color: var(--amber-bright);
+  text-shadow: 0 0 24px rgba(242, 184, 87, 0.72);
+  margin-bottom: 4px;
+}
+
+.party-bar {
+  position: absolute;
+  left: 16px;
+  bottom: 84px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.party-slot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 174px;
+  padding: 5px 8px;
+  border-radius: 10px;
+  background: rgba(8, 14, 12, 0.84);
+  border: 1.5px solid rgba(255, 255, 255, 0.14);
+  color: var(--text-main);
+  cursor: pointer;
+  overflow: hidden;
+  backdrop-filter: blur(8px);
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+  text-align: left;
+}
+
+.party-slot:hover {
+  transform: translateX(3px);
+  border-color: var(--hero-col);
+}
+
+.party-slot.active {
+  border-color: var(--hero-col);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--hero-col) 40%, transparent), inset 0 0 10px color-mix(in srgb, var(--hero-col) 18%, transparent);
+  background: rgba(16, 28, 24, 0.92);
+}
+
+.party-cd {
+  position: absolute;
+  inset: auto 0 0 0;
+  background: rgba(0, 0, 0, 0.56);
+  pointer-events: none;
+}
+
+.party-portrait svg {
+  display: block;
+  border-radius: 8px;
+}
+
+.party-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.party-name {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-main);
+  line-height: 1.15;
+}
+
+.party-sub {
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.party-pips {
+  display: flex;
+  gap: 2.5px;
+}
+
+.party-pips span {
+  width: 5px;
+  height: 5px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.party-pips span.on {
+  background: var(--hero-col);
+  box-shadow: 0 0 6px var(--hero-col);
+}
+
+.party-key {
+  font-size: 9px;
+  padding: 1px 4px;
+}
+
+.party-live {
+  position: absolute;
+  top: 3px;
+  right: 5px;
+  font-size: 8px;
+  color: var(--hero-col);
+}
+
+/* JRPG Bottom Dialogue Box */
+.jrpg-dialogue {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  width: min(860px, 94vw);
+  display: flex;
+  gap: 16px;
+  padding: 16px 20px;
+  border-radius: 16px;
+  background: linear-gradient(160deg, rgba(11, 20, 18, 0.96), rgba(7, 12, 11, 0.95));
+  border: 1.5px solid rgba(242, 184, 87, 0.5);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 232, 178, 0.18);
+  backdrop-filter: blur(12px);
+  z-index: 40;
+}
+
+.dlg-portrait {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+}
+
+.dlg-portrait svg {
+  border-radius: 14px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+}
+
+.dlg-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dlg-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dlg-speaker {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--amber-bright);
+  margin-right: 10px;
+}
+
+.dlg-role {
+  font-size: 11.5px;
+  color: var(--cyan);
+  font-weight: 600;
+}
+
+.dlg-tag {
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+
+.dlg-text {
+  margin: 0;
+  min-height: 44px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: #f4efe4;
+}
+
+.dlg-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dlg-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.dlg-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* Boss Shield Row & Cinematic Intro Banner */
+.boss-shield-row {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #ffe399;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+}
+
+#boss-intro-banner {
+  position: fixed;
+  top: 22%;
+  left: 50%;
+  transform: translateX(-50%);
+  text-align: center;
+  padding: 16px 38px;
+  border-top: 1px solid rgba(242, 184, 87, 0.65);
+  border-bottom: 1px solid rgba(242, 184, 87, 0.65);
+  background: linear-gradient(90deg, transparent, rgba(8, 12, 11, 0.9) 18%, rgba(8, 12, 11, 0.9) 82%, transparent);
+  pointer-events: none;
+  z-index: 25;
+}
+
+.boss-intro-eyebrow {
+  font-size: 10px;
+  letter-spacing: 0.28em;
+  color: var(--amber);
+}
+
+.boss-intro-name {
+  font-family: var(--font-display);
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: #fff8e6;
+}
+
+.boss-intro-sub {
+  font-size: 12.5px;
+  color: var(--cyan);
+  margin-top: 2px;
+}
+
+.boss-intro-lore {
+  font-size: 12px;
+  color: #dfd8c8;
+  margin-top: 6px;
+}
+
+/* Tuck bottom bars cleanly away while reading JRPG dialogue */
+body:has(#jrpg-dialogue:not(.hidden)) .consumable-bar,
+body:has(#jrpg-dialogue:not(.hidden)) .hud-bottom,
+body:has(#jrpg-dialogue:not(.hidden)) #interact-prompt {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease;
+}
+
+.codex-locked {
+  opacity: 0.65;
+  background: rgba(14, 19, 18, 0.72);
+}
+
+@media (max-width: 900px) {
+  .party-bar {
+    flex-direction: row;
+    bottom: 118px;
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .party-slot {
+    width: auto;
+    padding: 4px 6px;
+  }
+  .party-meta,
+  .party-pips {
+    display: none;
+  }
+  .jrpg-dialogue {
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+  }
+  .dlg-portrait {
+    justify-content: center;
+  }
+}

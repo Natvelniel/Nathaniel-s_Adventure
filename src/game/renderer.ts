@@ -1,10 +1,14 @@
+import { NPCS } from './npcs';
 import { RARITY_META, RUNE_META } from './config';
 import {
   drawBossEntity,
+  drawCompanionEntity,
   drawHeroCharacter,
   drawMonsterEntity,
+  drawNpcRoofOverhead,
   drawNpcWithBuilding,
-  drawRealisticTree,
+  drawTreeCanopyOverhead,
+  drawTreeTrunk,
 } from './render/entities';
 import { createBiomeTextures, type BiomeTextures } from './render/textures';
 import {
@@ -16,6 +20,7 @@ import {
 } from './render/vfx';
 import type {
   BossEntity,
+  CompanionEntity,
   EnemyEntity,
   FloatingText,
   GroundDecal,
@@ -34,6 +39,7 @@ import type {
 export interface RenderScene {
   level: LevelDefinition;
   player: PlayerState;
+  companions: CompanionEntity[];
   progression: PlayerProgression;
   quests: QuestState[];
   lanternRadius: number;
@@ -165,31 +171,43 @@ export class GameRenderer {
       const b = scene.boss;
       queue.push({ y: b.y, draw: () => drawBossEntity(ctx, b, time) });
     }
+    for (const c of scene.companions) {
+      queue.push({ y: c.y, draw: () => drawCompanionEntity(ctx, c, time) });
+    }
     queue.push({
       y: scene.player.y,
       draw: () => drawHeroCharacter(ctx, scene.player, scene.progression, time),
     });
 
-    for (const t of level.trees) {
-      if (
-        t.x + t.canopyRadius + 30 < camX - viewW * 0.65 ||
-        t.x - t.canopyRadius - 30 > camX + viewW * 0.65 ||
-        t.y + t.canopyRadius + 30 < camY - viewH * 0.65 ||
-        t.y - t.canopyRadius - 30 > camY + viewH * 0.65
-      ) {
-        continue;
-      }
-      queue.push({ y: t.y + 8, draw: () => drawRealisticTree(ctx, t, time) });
+    const visibleTrees = level.trees.filter(
+      (t) =>
+        t.x + t.canopyRadius + 30 >= camX - viewW * 0.65 &&
+        t.x - t.canopyRadius - 30 <= camX + viewW * 0.65 &&
+        t.y + t.canopyRadius + 30 >= camY - viewH * 0.65 &&
+        t.y - t.canopyRadius - 30 <= camY + viewH * 0.65
+    );
+    for (const t of visibleTrees) {
+      queue.push({ y: t.y + 8, draw: () => drawTreeTrunk(ctx, t) });
     }
 
     queue.sort((a, b) => a.y - b.y);
     for (const item of queue) item.draw();
 
+    // 7. OVERHEAD LAYER: building roofs & tree canopies with proximity fade!
+    for (const it of level.interactables) {
+      if (it.kind === 'npc' && it.npcId) {
+        drawNpcRoofOverhead(ctx, it.npcId, it.x, it.y, scene.player.x, scene.player.y);
+      }
+    }
+    for (const t of visibleTrees) {
+      drawTreeCanopyOverhead(ctx, t, time, scene.player.x, scene.player.y);
+    }
+
     if (level.puzzle.type === 'mirror_beams') {
       this.drawMirrorBeams(ctx, level, time);
     }
 
-    // 7. Projectiles & glowing particles
+    // 8. Projectiles & glowing particles
     for (const proj of scene.projectiles) this.drawProjectile(ctx, proj);
     for (const pt of scene.particles) {
       ctx.save();
@@ -200,9 +218,6 @@ export class GameRenderer {
       ctx.fill();
       ctx.restore();
     }
-
-    // 8. Parabolic pop-scale floating damage numbers & banners
-    this.drawFloatingTexts(ctx, scene.floatingTexts);
 
     if ((level.puzzle.resetFlash ?? 0) > 0) {
       ctx.fillStyle = `rgba(220, 50, 50, ${(level.puzzle.resetFlash ?? 0) * 0.28})`;
@@ -236,6 +251,13 @@ export class GameRenderer {
       ctx.restore();
     }
 
+    // 12. CRISP UN-FOGGED WORLD UI (names, comic/JRPG speech bubbles, !/?, damage popups)
+    ctx.save();
+    ctx.translate(ox, oy);
+    this.drawCrispWorldUI(ctx, scene, time);
+    this.drawFloatingTexts(ctx, scene.floatingTexts);
+    ctx.restore();
+
     if (scene.showMinimap) {
       this.drawMinimap(ctx, scene, viewW, viewH);
     }
@@ -260,38 +282,42 @@ export class GameRenderer {
       if (level.isHub) {
         const cx = level.campfirePos.x;
         const cy = level.campfirePos.y;
-        // Soft central clearing & cobblestone hearth plaza
-        const plazaGrad = ctx.createRadialGradient(cx, cy + 15, 40, cx, cy + 15, 290);
-        plazaGrad.addColorStop(0, 'rgba(92, 78, 58, 0.56)');
-        plazaGrad.addColorStop(0.68, 'rgba(72, 62, 46, 0.34)');
+        // Soft central clearing & cobblestone hearth plaza for Desa Kiki
+        const plazaGrad = ctx.createRadialGradient(cx, cy + 15, 60, cx, cy + 15, 380);
+        plazaGrad.addColorStop(0, 'rgba(96, 82, 60, 0.58)');
+        plazaGrad.addColorStop(0.66, 'rgba(72, 62, 46, 0.34)');
         plazaGrad.addColorStop(1, 'rgba(72, 62, 46, 0)');
         ctx.fillStyle = plazaGrad;
         ctx.beginPath();
-        ctx.ellipse(cx, cy + 15, 290, 210, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx, cy + 15, 380, 260, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        // Natural dirt cross-paths toward Hero Shrine and both dungeon portals
-        ctx.lineWidth = 54;
-        ctx.strokeStyle = 'rgba(76, 63, 46, 0.34)';
+        // Main north road to Village Gate + east-west district roads
+        ctx.lineWidth = 68;
+        ctx.strokeStyle = 'rgba(78, 65, 48, 0.36)';
         ctx.beginPath();
-        ctx.moveTo(cx, cy - 165);
-        ctx.lineTo(cx, cy + 150);
-        ctx.moveTo(cx - 345, cy + 48);
-        ctx.lineTo(cx + 345, cy + 48);
+        ctx.moveTo(cx, level.gateY - 20);
+        ctx.lineTo(cx, cy + 220);
+        ctx.moveTo(cx - 430, cy - 40);
+        ctx.lineTo(cx + 430, cy - 40);
+        ctx.moveTo(cx - 430, cy + 215);
+        ctx.lineTo(cx + 430, cy + 215);
+        ctx.moveTo(cx - 430, cy - 235);
+        ctx.lineTo(cx + 430, cy - 235);
         ctx.stroke();
 
         // Stepping stone ring around campfire
-        ctx.fillStyle = 'rgba(116, 114, 102, 0.42)';
-        for (let i = 0; i < 12; i++) {
-          const a = (i / 12) * Math.PI * 2;
+        ctx.fillStyle = 'rgba(122, 120, 108, 0.44)';
+        for (let i = 0; i < 14; i++) {
+          const a = (i / 14) * Math.PI * 2;
           ctx.beginPath();
-          ctx.ellipse(cx + Math.cos(a) * 62, cy + Math.sin(a) * 48, 12, 8, a, 0, Math.PI * 2);
+          ctx.ellipse(cx + Math.cos(a) * 68, cy + Math.sin(a) * 52, 13, 8.5, a, 0, Math.PI * 2);
           ctx.fill();
         }
-        // Subtle stepping stones up to Hero Shrine
-        for (let sy = cy - 68; sy >= cy - 135; sy -= 24) {
+        // Cobblestones leading north to Hero Shrine & Village Gate
+        for (let sy = cy - 72; sy >= level.gateY + 40; sy -= 28) {
           ctx.beginPath();
-          ctx.ellipse(cx, sy, 16, 8, 0, 0, Math.PI * 2);
+          ctx.ellipse(cx, sy, 17, 8.5, 0, 0, Math.PI * 2);
           ctx.fill();
         }
       } else {
@@ -401,9 +427,11 @@ export class GameRenderer {
 
     for (const it of scene.level.interactables) {
       if (it.kind === 'campfire') glow(it.x, it.y, 180 + Math.sin(scene.time * 10) * 14, '#ff8e30', 0.42);
-      else if (it.kind === 'dungeon_portal' || it.kind === 'exit_portal') {
-        glow(it.x, it.y, 140, it.kind === 'exit_portal' ? '#5ef59b' : '#b87dff', 0.36);
-      } else if (it.kind === 'hero_shrine') glow(it.x, it.y, 130, '#6ce6ff', 0.26);
+      else if (it.kind === 'dungeon_portal' || it.kind === 'exit_portal' || it.kind === 'return_village') {
+        glow(it.x, it.y, 140, it.kind === 'return_village' ? '#ffcf6b' : it.kind === 'exit_portal' ? '#5ef59b' : '#b87dff', 0.36);
+      } else if (it.kind === 'village_gate') glow(it.x, it.y, 180, '#ffd98a', 0.32);
+      else if (it.kind === 'lore_tablet') glow(it.x, it.y - 12, 95, '#7ee6ff', 0.28);
+      else if (it.kind === 'hero_shrine') glow(it.x, it.y, 130, '#6ce6ff', 0.26);
       else if (it.kind === 'npc' && it.npcId === 'eryna') glow(it.x, it.y - 30, 120, '#ff7d2e', 0.34);
       else if (it.kind === 'npc' && it.npcId === 'kaelen') glow(it.x + 15, it.y - 6, 90, '#6cf5ed', 0.28);
       else if (it.kind === 'chest' && !it.opened && it.chestVariant === 'cursed') glow(it.x, it.y, 100, '#c77dff', 0.3);
@@ -704,12 +732,80 @@ export class GameRenderer {
       ctx.beginPath();
       ctx.arc(it.x, it.y - 16, 20, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.font = '700 10.5px "Plus Jakarta Sans", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#ffd98a';
-      ctx.fillText('HERO SHRINE', it.x, it.y - 70);
-    } else if (it.kind === 'dungeon_portal' || it.kind === 'exit_portal') {
-      const col = it.kind === 'exit_portal' ? '#6ef5a4' : '#b57dff';
+    } else if (it.kind === 'village_gate') {
+      // Grand timber gate opening north to Kiki Forest
+      ctx.fillStyle = 'rgba(0,0,0,0.42)';
+      ctx.beginPath();
+      ctx.ellipse(it.x, it.y + 12, 84, 18, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#47301e';
+      ctx.fillRect(it.x - 74, it.y - 72, 18, 86);
+      ctx.fillRect(it.x + 56, it.y - 72, 18, 86);
+      ctx.fillStyle = '#5d3e26';
+      ctx.beginPath();
+      ctx.roundRect(it.x - 84, it.y - 84, 168, 22, 5);
+      ctx.fill();
+      // Hanging warm lanterns
+      for (const sx of [-52, 52]) {
+        ctx.fillStyle = '#ffd98a';
+        ctx.beginPath();
+        ctx.arc(it.x + sx, it.y - 54 + Math.sin(time * 3 + sx) * 1.5, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (it.kind === 'quest_board') {
+      ctx.fillStyle = 'rgba(0,0,0,0.38)';
+      ctx.beginPath();
+      ctx.ellipse(it.x, it.y + 14, 30, 9, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#4a3320';
+      ctx.fillRect(it.x - 24, it.y - 42, 6, 56);
+      ctx.fillRect(it.x + 18, it.y - 42, 6, 56);
+      ctx.fillStyle = '#5c4028';
+      ctx.beginPath();
+      ctx.roundRect(it.x - 26, it.y - 44, 52, 32, 4);
+      ctx.fill();
+      // Pinned parchment notices
+      ctx.fillStyle = '#efe0be';
+      ctx.fillRect(it.x - 18, it.y - 38, 12, 14);
+      ctx.fillRect(it.x - 2, it.y - 36, 11, 13);
+      ctx.fillRect(it.x + 11, it.y - 39, 9, 12);
+    } else if (it.kind === 'training_dummy') {
+      ctx.fillStyle = 'rgba(0,0,0,0.42)';
+      ctx.beginPath();
+      ctx.ellipse(it.x, it.y + 14, 16, 7, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#593d26';
+      ctx.fillRect(it.x - 3, it.y - 26, 6, 40);
+      ctx.fillRect(it.x - 18, it.y - 18, 36, 5);
+      // Straw torso + head
+      ctx.fillStyle = '#b9965b';
+      ctx.beginPath();
+      ctx.roundRect(it.x - 11, it.y - 24, 22, 24, 7);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(it.x, it.y - 32, 8.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#6f4e2a';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    } else if (it.kind === 'lore_tablet') {
+      ctx.fillStyle = 'rgba(0,0,0,0.42)';
+      ctx.beginPath();
+      ctx.ellipse(it.x, it.y + 12, 20, 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#2d3b42';
+      ctx.beginPath();
+      ctx.roundRect(it.x - 14, it.y - 34, 28, 42, 6);
+      ctx.fill();
+      ctx.strokeStyle = '#7ee6ff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = '#7ee6ff';
+      ctx.fillRect(it.x - 7, it.y - 24, 14, 2.5);
+      ctx.fillRect(it.x - 7, it.y - 17, 10, 2.5);
+      ctx.fillRect(it.x - 7, it.y - 10, 12, 2.5);
+    } else if (it.kind === 'dungeon_portal' || it.kind === 'exit_portal' || it.kind === 'return_village') {
+      const col = it.kind === 'return_village' ? '#ffd257' : it.kind === 'exit_portal' ? '#6ef5a4' : '#b57dff';
       ctx.strokeStyle = '#352e42';
       ctx.lineWidth = 8;
       ctx.beginPath();
@@ -723,13 +819,6 @@ export class GameRenderer {
       ctx.beginPath();
       ctx.arc(it.x, it.y, 34 + Math.sin(time * 5) * 4, 0, Math.PI * 2);
       ctx.fill();
-      ctx.font = '700 10.5px "Plus Jakarta Sans", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(0,0,0,0.9)';
-      ctx.strokeText(it.kind === 'exit_portal' ? 'PORTAL KELUAR' : 'DUNGEON', it.x, it.y - 44);
-      ctx.fillStyle = '#f2e8ff';
-      ctx.fillText(it.kind === 'exit_portal' ? 'PORTAL KELUAR' : 'DUNGEON', it.x, it.y - 44);
     } else if (it.kind === 'herb' && !it.opened) {
       ctx.fillStyle = '#2d4d32';
       ctx.beginPath();
@@ -904,8 +993,8 @@ export class GameRenderer {
 
     for (const it of scene.level.interactables) {
       if (it.kind === 'campfire') punch(it.x, it.y, 260, 0.98);
-      if (it.kind === 'npc' || it.kind === 'hero_shrine' || it.kind === 'dungeon_portal' || it.kind === 'exit_portal') punch(it.x, it.y, 210, 0.95);
-      if (it.kind === 'monolith' || it.kind === 'herb') punch(it.x, it.y, 130, 0.85);
+      if (it.kind === 'npc' || it.kind === 'hero_shrine' || it.kind === 'dungeon_portal' || it.kind === 'exit_portal' || it.kind === 'village_gate' || it.kind === 'return_village') punch(it.x, it.y, 230, 0.96);
+      if (it.kind === 'monolith' || it.kind === 'herb' || it.kind === 'lore_tablet' || it.kind === 'quest_board' || it.kind === 'training_dummy') punch(it.x, it.y, 145, 0.88);
       if (it.kind === 'chest' && !it.opened) punch(it.x, it.y, 125, 0.72);
       if (it.kind === 'arena_lantern' && it.active) punch(it.x, it.y, 230, 0.95);
     }
@@ -950,6 +1039,105 @@ export class GameRenderer {
     ctx.restore();
   }
 
+  /**
+   * Layer 12: Crisp un-fogged world-space labels, JRPG ambient speech bubbles, and quest badges.
+   * Drawn AFTER fog, bloom, weather, and grain so every label stays sharp & legible!
+   */
+  private drawCrispWorldUI(ctx: CanvasRenderingContext2D, scene: RenderScene, time: number): void {
+    const drawTag = (text: string, x: number, y: number, color: string) => {
+      ctx.save();
+      ctx.font = '700 10.5px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 3.2;
+      ctx.strokeStyle = 'rgba(0,0,0,0.92)';
+      ctx.strokeText(text, x, y);
+      ctx.fillStyle = color;
+      ctx.fillText(text, x, y);
+      ctx.restore();
+    };
+
+    const drawSpeechBubble = (text: string, x: number, y: number, accent: string) => {
+      ctx.save();
+      ctx.font = '600 10.5px "Plus Jakarta Sans", sans-serif';
+      const shown = text.length > 48 ? `${text.slice(0, 46)}…` : text;
+      const measured = Math.min(270, ctx.measureText(shown).width + 20);
+      const bh = 25;
+      const bx = x - measured / 2;
+      const by = y - bh;
+      ctx.fillStyle = 'rgba(10, 18, 16, 0.94)';
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, measured, bh, 8);
+      ctx.fill();
+      ctx.stroke();
+      // Little speech tail
+      ctx.beginPath();
+      ctx.moveTo(x - 5, y);
+      ctx.lineTo(x + 5, y);
+      ctx.lineTo(x, y + 6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#f6f1e4';
+      ctx.fillText(shown, x, by + bh / 2);
+      ctx.restore();
+    };
+
+    // Subtle companion names
+    for (const c of scene.companions) {
+      drawTag(c.name, c.x, c.y - 26, 'rgba(235, 240, 232, 0.85)');
+    }
+
+    for (const it of scene.level.interactables) {
+      if (it.kind === 'npc' && it.npcId) {
+        const npc = NPCS[it.npcId];
+        drawTag(npc.name.toUpperCase(), it.x, it.y - 31, npc.accent);
+        const hasReady = scene.quests.some((q) => q.giverNpc === it.npcId && q.status === 'ready');
+        const hasAvail = scene.quests.some((q) => q.giverNpc === it.npcId && q.status === 'available');
+        if (hasReady || hasAvail) {
+          ctx.save();
+          ctx.font = '800 20px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.lineWidth = 3.5;
+          ctx.strokeStyle = 'rgba(0,0,0,0.92)';
+          const iy = it.y - 46 + Math.sin(time * 5.5) * 2.5;
+          ctx.strokeText(hasReady ? '?' : '!', it.x, iy);
+          ctx.fillStyle = hasReady ? '#6ef5a4' : '#ffd257';
+          ctx.fillText(hasReady ? '?' : '!', it.x, iy);
+          ctx.restore();
+        }
+        // Ambient village speech bubble when hero walks nearby
+        const dPlayer = Math.hypot(scene.player.x - it.x, scene.player.y - it.y);
+        if (it.ambientBubble && dPlayer < 260) {
+          drawSpeechBubble(it.ambientBubble, it.x, it.y - 68, npc.accent);
+        }
+      } else if (it.kind === 'hero_shrine') {
+        drawTag('HERO SHRINE', it.x, it.y - 72, '#ffd98a');
+      } else if (it.kind === 'village_gate') {
+        drawTag('▲ KE WHISPERING CANOPY', it.x, it.y - 96, '#ffe18d');
+      } else if (it.kind === 'quest_board') {
+        drawTag('PAPAN MISI', it.x, it.y - 52, '#f2d38d');
+      } else if (it.kind === 'training_dummy') {
+        drawTag(
+          (it.dummyTotalDmg ?? 0) > 0 ? `LATIHAN · ${Math.round(it.dummyTotalDmg ?? 0)} DMG` : 'BONEKA LATIHAN',
+          it.x,
+          it.y - 48,
+          '#e8c98e'
+        );
+      } else if (it.kind === 'lore_tablet') {
+        drawTag('PRASASTI LORE', it.x, it.y - 42, '#7ee6ff');
+      } else if (it.kind === 'dungeon_portal') {
+        drawTag('DUNGEON', it.x, it.y - 44, '#e6ccff');
+      } else if (it.kind === 'exit_portal') {
+        drawTag('PORTAL KELUAR', it.x, it.y - 44, '#9cffc4');
+      } else if (it.kind === 'return_village') {
+        drawTag('▼ DESA KIKI', it.x, it.y - 44, '#ffe18d');
+      }
+    }
+  }
+
   private drawMinimap(ctx: CanvasRenderingContext2D, scene: RenderScene, viewW: number, viewH: number): void {
     const mw = 128;
     const mh = Math.round((scene.level.height / scene.level.width) * mw);
@@ -987,11 +1175,14 @@ export class GameRenderer {
       } else if (it.kind === 'chest' && !it.opened) {
         ctx.fillStyle = it.chestVariant === 'cursed' ? '#c77dff' : it.chestVariant === 'locked' ? '#7fd3ff' : '#f2c161';
         ctx.fillRect(mx + it.x * sx - 2, my + it.y * sy - 2, 4, 4);
-      } else if (it.kind === 'dungeon_portal' || it.kind === 'exit_portal') {
-        ctx.fillStyle = '#b57dff';
+      } else if (it.kind === 'dungeon_portal' || it.kind === 'exit_portal' || it.kind === 'return_village') {
+        ctx.fillStyle = it.kind === 'return_village' ? '#ffd257' : '#b57dff';
         ctx.beginPath();
         ctx.arc(mx + it.x * sx, my + it.y * sy, 3.4, 0, Math.PI * 2);
         ctx.fill();
+      } else if (it.kind === 'village_gate') {
+        ctx.fillStyle = '#6ef5a4';
+        ctx.fillRect(mx + it.x * sx - 5, my + it.y * sy - 2, 10, 4);
       }
     }
     if (scene.boss && !scene.boss.defeated) {

@@ -10,6 +10,7 @@ export type GameMode =
   | 'map'
   | 'quests'
   | 'npc'
+  | 'codex'
   | 'settings'
   | 'dialog'
   | 'gameover'
@@ -276,6 +277,8 @@ export interface PlayerState {
     lanternFlare: number;
     ironWard: number;
   };
+  cooldownsByHero: Record<HeroClassId, { q: number; e: number; r: number }>;
+  switchCooldown: number;
   ironWardTimer: number;
   flareTimer: number;
   hitFlashTimer: number;
@@ -328,6 +331,10 @@ export interface EnemyEntity {
   patrolPhase: number;
   effects: StatusEffect[];
   elementStacks: ElementKind[];
+  shieldElement?: ElementKind;
+  shieldHits?: number;
+  shieldMaxHits?: number;
+  weaknessElement?: ElementKind;
 }
 
 export interface BossEntity {
@@ -359,6 +366,10 @@ export interface BossEntity {
   defeated: boolean;
   effects: StatusEffect[];
   elementStacks: ElementKind[];
+  shieldElement?: ElementKind;
+  shieldHits?: number;
+  shieldMaxHits?: number;
+  weaknessElement?: ElementKind;
 }
 
 export interface TelegraphZone {
@@ -491,6 +502,11 @@ export interface Interactable {
     | 'hero_shrine'
     | 'dungeon_portal'
     | 'exit_portal'
+    | 'village_gate'
+    | 'return_village'
+    | 'quest_board'
+    | 'lore_tablet'
+    | 'training_dummy'
     | 'herb'
     | 'monolith'
     | 'chest'
@@ -503,11 +519,15 @@ export interface Interactable {
   chestVariant?: ChestVariant;
   npcId?: NpcId;
   dungeonId?: DungeonId;
+  loreId?: string;
   active?: boolean;
   timer?: number;
   title?: string;
   body?: string;
   symbols?: RuneSymbol[];
+  ambientBubble?: string;
+  dummyResetTimer?: number;
+  dummyTotalDmg?: number;
 }
 
 export interface RuneLanternNode {
@@ -667,10 +687,11 @@ export interface WorldProgress {
   clearedDungeons: DungeonId[];
   defeatedZoneBosses: number[];
   quests: QuestState[];
+  unlockedLoreIds: string[];
 }
 
 export interface SaveData {
-  version: 3;
+  version: 3 | 5;
   currentZone: WorldZoneId;
   progression: PlayerProgression;
   world: WorldProgress;
@@ -679,11 +700,54 @@ export interface SaveData {
   savedAt: string;
 }
 
-export interface DialogPayload {
+export interface CompanionEntity {
+  id: string;
+  heroClass: HeroClassId;
+  name: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  walkCycle: number;
+  attackCooldown: number;
+  hitFlashTimer: number;
+  switchGlowTimer: number;
+}
+
+export type DialogueMood = 'calm' | 'urgent' | 'mystic' | 'smile';
+export type SpeakerId = NpcId | HeroClassId | 'narrator';
+
+export interface LoreEntry {
+  id: string;
+  category: 'kisah' | 'tokoh' | 'musuh' | 'triad';
+  title: string;
+  subtitle: string;
+  body: string;
+  accent: string;
+  defaultUnlocked?: boolean;
+}
+
+export interface DialogueScriptLine {
+  speaker: SpeakerId;
+  name: string;
+  role: string;
+  mood: DialogueMood;
+  text: string;
+}
+
+export interface DialoguePayload {
   tag: string;
   title: string;
   body: string;
+  speaker?: SpeakerId;
+  speakerName?: string;
+  speakerRole?: string;
+  mood?: DialogueMood;
+  lines?: DialogueScriptLine[];
   symbols?: RuneSymbol[];
+  npcId?: NpcId;
+  actionLabel?: string;
 }
 
 export interface UISnapshot {
@@ -718,6 +782,9 @@ export interface UISnapshot {
   bossHp: number;
   bossMaxHp: number;
   bossHint: string;
+  bossShield?: { element: ElementKind; hits: number; maxHits: number } | null;
+  bossWeakness?: ElementKind | null;
+  bossIntro?: { name: string; subtitle: string; lore: string; color: string } | null;
   cooldowns: {
     q: number;
     qMax: number;
@@ -728,6 +795,8 @@ export interface UISnapshot {
     parry: number;
     parryMax: number;
   };
+  cooldownsByHero: Record<HeroClassId, { q: number; e: number; r: number }>;
+  switchCooldown: number;
   effects: StatusEffect[];
   interactPrompt: string | null;
   activeNpcId: NpcId | null;

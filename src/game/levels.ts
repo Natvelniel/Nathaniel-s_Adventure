@@ -181,6 +181,10 @@ export function createBoss(
       defeated: false,
       effects: [],
       elementStacks: [],
+      shieldElement: 'nature',
+      shieldHits: 3,
+      shieldMaxHits: 3,
+      weaknessElement: 'fire',
     };
   }
   if (kind === 'vespera') {
@@ -213,6 +217,10 @@ export function createBoss(
       defeated: false,
       effects: [],
       elementStacks: [],
+      shieldElement: 'frost',
+      shieldHits: 3,
+      shieldMaxHits: 3,
+      weaknessElement: 'volt',
     };
   }
   const hp = Math.round(900 * dm.enemyHpMult);
@@ -244,6 +252,10 @@ export function createBoss(
     defeated: false,
     effects: [],
     elementStacks: [],
+    shieldElement: 'shadow',
+    shieldHits: 4,
+    shieldMaxHits: 4,
+    weaknessElement: 'fire',
   };
 }
 
@@ -317,6 +329,25 @@ function buildLevel1(): LevelDefinition {
     walls: [],
     hazards: [],
     interactables: [
+      {
+        id: 'return-village-1',
+        kind: 'return_village',
+        x: spawn.x,
+        y: spawn.y + 92,
+        radius: 36,
+        label: 'Kembali ke Desa Kiki',
+      },
+      {
+        id: 'lore-z1',
+        kind: 'lore_tablet',
+        loreId: 'lore_gnarlroot',
+        x: width / 2 - 220,
+        y: 1320,
+        radius: 26,
+        label: 'Baca Catatan Gnarlroot',
+        title: 'Gnarlroot — Penjaga Akar',
+        body: 'Kulit kayu Gnarlroot sangat tebal melawan pukulan biasa. Hantam perisainya dengan api Nathaniel atau Bola Api Sera!',
+      },
       {
         id: 'cf-1',
         kind: 'campfire',

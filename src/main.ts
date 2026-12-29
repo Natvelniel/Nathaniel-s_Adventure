@@ -16,16 +16,30 @@ import {
   getSkillUpgradeCost,
   getWeaponForgeCost,
 } from './game/progression';
-import type { ConsumableId, DialogPayload, DifficultyMode, GameMode, SkillId, UISnapshot } from './game/types';
+import { SQUAD_MEMBERS } from './game/lore';
+import type {
+  ConsumableId,
+  DialoguePayload,
+  DialogueScriptLine,
+  DifficultyMode,
+  GameMode,
+  LoreEntry,
+  NpcId,
+  SkillId,
+  UISnapshot,
+} from './game/types';
 import {
+  renderCodexPanel,
   renderForgePanel,
   renderHeroSelect,
   renderInventoryPanelV3,
   renderNpcPanel,
+  renderPartyBar,
   renderQuestsPanel,
   renderShopPanelHost,
   renderWorldMapPanel,
 } from './ui/panels';
+import { renderPortraitSvg } from './ui/portraits';
 
 function byId<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -55,12 +69,12 @@ const toastArea = byId<HTMLElement>('toast-area');
 
 const dialogs: Record<string, HTMLDialogElement> = {
   heroSelect: byId<HTMLDialogElement>('hero-modal'),
-  dialog: byId<HTMLDialogElement>('dialog-modal'),
   upgrade: byId<HTMLDialogElement>('upgrade-modal'),
   inventory: byId<HTMLDialogElement>('inventory-modal'),
   forge: byId<HTMLDialogElement>('forge-modal'),
   shop: byId<HTMLDialogElement>('shop-modal'),
   map: byId<HTMLDialogElement>('map-modal'),
+  codex: byId<HTMLDialogElement>('codex-modal'),
   quests: byId<HTMLDialogElement>('quests-modal'),
   npc: byId<HTMLDialogElement>('npc-modal'),
   settings: byId<HTMLDialogElement>('settings-modal'),
@@ -71,8 +85,18 @@ const dialogs: Record<string, HTMLDialogElement> = {
 
 let activeUpgradeTab: 'weapon' | 'armor' | 'skills' = 'weapon';
 let activeShopTab: 'buy' | 'sell' = 'buy';
+let activeCodexTab: LoreEntry['category'] = 'kisah';
 let latestSnap: UISnapshot | null = null;
 let syncingDialogs = false;
+
+// JRPG Dialogue Box Typewriter State
+let dlgLines: DialogueScriptLine[] = [];
+let dlgIndex = 0;
+let dlgFullText = '';
+let dlgCharPos = 0;
+let dlgTimer = 0;
+let dlgNpcId: NpcId | undefined;
+let dlgTagText = '';
 
 function syncDialogs(mode: GameMode): void {
   syncingDialogs = true;
@@ -88,7 +112,7 @@ for (const [key, dlg] of Object.entries(dialogs)) {
   dlg.addEventListener('close', () => {
     dlg.returnValue = '';
     if (syncingDialogs) return;
-    if (['upgrade', 'inventory', 'forge', 'shop', 'map', 'quests', 'npc', 'dialog', 'pause'].includes(key)) {
+    if (['upgrade', 'inventory', 'forge', 'shop', 'map', 'codex', 'quests', 'npc', 'pause'].includes(key)) {
       engine.setMode('playing');
     } else if (key === 'heroSelect' || key === 'settings') {
       engine.setMode(titleScreen.classList.contains('hidden') ? 'playing' : 'title');
@@ -104,11 +128,64 @@ function showToast(text: string, tone: 'normal' | 'good' | 'warn' = 'normal'): v
   setTimeout(() => el.remove(), 3400);
 }
 
-function showDialog(payload: DialogPayload): void {
-  byId('dialog-tag').textContent = payload.tag;
-  byId('dialog-title').textContent = payload.title;
-  byId('dialog-body').textContent = payload.body;
-  const symbolsEl = byId('dialog-symbols');
+function renderActiveDialogueLine(): void {
+  const line = dlgLines[dlgIndex];
+  if (!line) return;
+  byId('dlg-portrait').innerHTML = renderPortraitSvg(line.speaker, line.mood, 76);
+  byId('dlg-speaker').textContent = line.name;
+  byId('dlg-role').textContent = line.role;
+  byId('dlg-tag').textContent = dlgTagText;
+  dlgFullText = line.text;
+  dlgCharPos = 0;
+  byId('dlg-text').textContent = '';
+  const isLast = dlgIndex >= dlgLines.length - 1;
+  byId('btn-dlg-next').textContent = isLast ? 'Selesai (F)' : `Lanjut (${dlgIndex + 1}/${dlgLines.length}) →`;
+
+  window.clearInterval(dlgTimer);
+  dlgTimer = window.setInterval(() => {
+    dlgCharPos = Math.min(dlgFullText.length, dlgCharPos + 2);
+    byId('dlg-text').textContent = dlgFullText.slice(0, dlgCharPos);
+    if (dlgCharPos >= dlgFullText.length) {
+      window.clearInterval(dlgTimer);
+      dlgTimer = 0;
+    }
+  }, 18);
+}
+
+function advanceDialogue(): void {
+  if (dlgCharPos < dlgFullText.length) {
+    window.clearInterval(dlgTimer);
+    dlgTimer = 0;
+    dlgCharPos = dlgFullText.length;
+    byId('dlg-text').textContent = dlgFullText;
+    return;
+  }
+  if (dlgIndex < dlgLines.length - 1) {
+    dlgIndex += 1;
+    renderActiveDialogueLine();
+  } else {
+    byId('jrpg-dialogue').classList.add('hidden');
+    engine.closeDialog();
+  }
+}
+
+function showDialog(payload: DialoguePayload): void {
+  dlgTagText = payload.tag;
+  dlgNpcId = payload.npcId;
+  dlgLines = payload.lines?.length
+    ? payload.lines
+    : [
+        {
+          speaker: payload.speaker ?? 'narrator',
+          name: payload.speakerName ?? payload.title,
+          role: payload.speakerRole ?? payload.tag,
+          mood: payload.mood ?? 'calm',
+          text: payload.body,
+        },
+      ];
+  dlgIndex = 0;
+
+  const symbolsEl = byId('dlg-symbols');
   if (payload.symbols?.length) {
     symbolsEl.classList.remove('hidden');
     symbolsEl.innerHTML = payload.symbols
@@ -122,6 +199,17 @@ function showDialog(payload: DialogPayload): void {
     symbolsEl.classList.add('hidden');
     symbolsEl.innerHTML = '';
   }
+
+  const npcActBtn = byId<HTMLButtonElement>('btn-dlg-npc-act');
+  if (payload.npcId && payload.actionLabel) {
+    npcActBtn.classList.remove('hidden');
+    npcActBtn.textContent = payload.actionLabel;
+  } else {
+    npcActBtn.classList.add('hidden');
+  }
+
+  byId('jrpg-dialogue').classList.remove('hidden');
+  renderActiveDialogueLine();
 }
 
 function renderUpgradePanel(snap: UISnapshot): void {
@@ -201,12 +289,16 @@ function updateUI(snap: UISnapshot): void {
   latestSnap = snap;
   titleScreen.classList.toggle('hidden', snap.mode !== 'title');
   hud.classList.toggle('hidden', snap.mode === 'title' || snap.mode === 'heroSelect' || snap.mode === 'victory');
+  if (snap.mode !== 'dialog') {
+    byId('jrpg-dialogue').classList.add('hidden');
+  }
   syncDialogs(snap.mode);
 
   btnContinue.classList.toggle('hidden', !engine.hasSavedGame());
   dangerVignette.classList.toggle('pulse', snap.lowHp);
 
-  byId('hud-hero-label').textContent = `NATHANIEL · ${HERO_CLASSES[snap.heroClass].name.toUpperCase()}`;
+  const member = SQUAD_MEMBERS[snap.heroClass];
+  byId('hud-hero-label').textContent = `${member.name.toUpperCase()} · ${HERO_CLASSES[snap.heroClass].name.toUpperCase()}`;
   byId('hud-level-badge').textContent = snap.inDungeon ? snap.dungeonLabel : snap.levelName;
   const hpPct = Math.max(0, Math.min(100, (snap.hp / Math.max(1, snap.maxHp)) * 100));
   const hpFill = byId('hud-hp-fill');
@@ -255,9 +347,29 @@ function updateUI(snap: UISnapshot): void {
     const bossPct = Math.max(0, (snap.bossHp / Math.max(1, snap.bossMaxHp)) * 100);
     byId('boss-hp-fill').style.width = `${bossPct}%`;
     byId('boss-hp-ghost').style.width = `${bossPct}%`;
+    const shieldRow = byId('boss-shield-row');
+    if (snap.bossShield) {
+      const sm = ELEMENT_META[snap.bossShield.element];
+      const wm = snap.bossWeakness ? ELEMENT_META[snap.bossWeakness] : null;
+      shieldRow.classList.remove('hidden');
+      shieldRow.innerHTML = `<span style="color:${sm.color}">${sm.glyph} Perisai ${sm.name}: ${snap.bossShield.hits}/${snap.bossShield.maxHits}</span>${wm ? ` · <span style="color:${wm.color}">Lemah: ${wm.glyph} ${wm.name}</span>` : ''}`;
+    } else {
+      shieldRow.classList.add('hidden');
+    }
     const hintEl = byId('boss-hint');
     hintEl.textContent = snap.bossHint;
     hintEl.classList.toggle('hidden', !snap.bossHint);
+  }
+
+  const introWrap = byId('boss-intro-banner');
+  if (snap.bossIntro && snap.mode === 'playing') {
+    introWrap.classList.remove('hidden');
+    byId('boss-intro-name').textContent = snap.bossIntro.name;
+    byId('boss-intro-name').style.color = snap.bossIntro.color;
+    byId('boss-intro-sub').textContent = snap.bossIntro.subtitle;
+    byId('boss-intro-lore').textContent = snap.bossIntro.lore;
+  } else {
+    introWrap.classList.add('hidden');
   }
 
   const promptEl = byId('interact-prompt');
@@ -269,6 +381,7 @@ function updateUI(snap: UISnapshot): void {
   }
 
   renderConsumables(snap);
+  renderPartyBar(engine, snap);
 
   if (snap.mode === 'heroSelect') renderHeroSelect(engine, snap.heroClass);
   if (snap.mode === 'upgrade') renderUpgradePanel(snap);
@@ -276,6 +389,7 @@ function updateUI(snap: UISnapshot): void {
   if (snap.mode === 'forge') renderForgePanel(engine, snap);
   if (snap.mode === 'shop') renderShopPanelHost(engine, snap, activeShopTab, RARITY_META);
   if (snap.mode === 'map') renderWorldMapPanel(engine, snap);
+  if (snap.mode === 'codex') renderCodexPanel(snap, activeCodexTab);
   if (snap.mode === 'quests') renderQuestsPanel(engine, snap);
   if (snap.mode === 'npc') renderNpcPanel(engine, snap);
   if (snap.mode === 'settings') {
@@ -306,7 +420,19 @@ byId('btn-start').addEventListener('click', () => engine.openHeroSelectForNewGam
 btnContinue.addEventListener('click', () => engine.continueGame());
 byId('btn-title-settings').addEventListener('click', () => engine.setMode('settings'));
 byId('btn-hero-close').addEventListener('click', () => engine.setMode(titleScreen.classList.contains('hidden') ? 'playing' : 'title'));
-byId('btn-dialog-close').addEventListener('click', () => engine.closeDialog());
+byId('btn-dlg-next').addEventListener('click', () => advanceDialogue());
+byId('btn-dlg-npc-act').addEventListener('click', () => {
+  byId('jrpg-dialogue').classList.add('hidden');
+  if (dlgNpcId) engine.openNpcAction(dlgNpcId);
+});
+byId('jrpg-dialogue').addEventListener('click', (e) => {
+  if ((e.target as HTMLElement).closest('button')) return;
+  advanceDialogue();
+});
+window.addEventListener('kiki:advance-dialog', () => advanceDialogue());
+byId('btn-codex-hud').addEventListener('click', () => engine.toggleOverlay('codex'));
+byId('btn-codex-close').addEventListener('click', () => engine.setMode('playing'));
+byId('btn-codex-resume').addEventListener('click', () => engine.setMode('playing'));
 byId('btn-map-hud').addEventListener('click', () => engine.toggleOverlay('map'));
 byId('btn-map-close').addEventListener('click', () => engine.setMode('playing'));
 byId('btn-map-resume').addEventListener('click', () => engine.setMode('playing'));
@@ -365,6 +491,16 @@ document.querySelectorAll<HTMLButtonElement>('[data-shop-tab]').forEach((tab) =>
     tab.setAttribute('aria-selected', 'true');
     activeShopTab = tab.dataset.shopTab as 'buy' | 'sell';
     if (latestSnap?.mode === 'shop') renderShopPanelHost(engine, latestSnap, activeShopTab, RARITY_META);
+  });
+});
+
+document.querySelectorAll<HTMLButtonElement>('[data-codex-tab]').forEach((tab) => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('[data-codex-tab]').forEach((t) => { t.classList.remove('active'); t.setAttribute('aria-selected', 'false'); });
+    tab.classList.add('active');
+    tab.setAttribute('aria-selected', 'true');
+    activeCodexTab = tab.dataset.codexTab as LoreEntry['category'];
+    if (latestSnap?.mode === 'codex') renderCodexPanel(latestSnap, activeCodexTab);
   });
 });
 

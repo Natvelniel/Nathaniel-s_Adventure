@@ -1,13 +1,73 @@
 import { RARITY_META } from '../game/config';
 import { ELEMENT_LIST, ELEMENT_META } from '../game/elements';
 import type { GameEngine } from '../game/engine';
-import { HERO_LIST } from '../game/heroes';
+import { HERO_CLASSES, HERO_LIST } from '../game/heroes';
+import { LORE_ENTRIES, SQUAD_MEMBERS } from '../game/lore';
 import { NPCS } from '../game/npcs';
 import { previewEquipDelta } from '../game/progression';
+import { SQUAD_ORDER } from '../game/squad';
 import { WORLD_NODES } from '../game/world';
-import type { DungeonId, ElementKind, EquipmentSlot, HeroClassId, UISnapshot, WorldZoneId } from '../game/types';
+import type { DungeonId, ElementKind, EquipmentSlot, HeroClassId, LoreEntry, UISnapshot, WorldZoneId } from '../game/types';
+import { renderPortraitSvg } from './portraits';
 
 const byId = (id: string) => document.getElementById(id)!;
+
+export function renderPartyBar(engine: GameEngine, snap: UISnapshot): void {
+  const el = document.getElementById('party-bar');
+  if (!el) return;
+  el.innerHTML = SQUAD_ORDER.map((heroId, idx) => {
+    const h = HERO_CLASSES[heroId];
+    const m = SQUAD_MEMBERS[heroId];
+    const em = ELEMENT_META[h.defaultElement];
+    const isActive = snap.heroClass === heroId;
+    const cd = snap.cooldownsByHero[heroId];
+    const readyCount = (cd.q <= 0.05 ? 1 : 0) + (cd.e <= 0.05 ? 1 : 0) + (cd.r <= 0.05 ? 1 : 0);
+    const swPct = !isActive && snap.switchCooldown > 0 ? Math.min(100, (snap.switchCooldown / 2.6) * 100) : 0;
+    return `<button type="button" class="party-slot ${isActive ? 'active' : ''}" data-switch-hero="${heroId}" style="--hero-col:${h.trimColor}" aria-label="Switch ke ${m.name} (${h.name}, F${idx + 1})">
+      <div class="party-cd" style="height:${swPct}%"></div>
+      <div class="party-portrait">${renderPortraitSvg(heroId, isActive ? 'urgent' : 'calm', 34)}</div>
+      <div class="party-meta">
+        <span class="party-name">${m.name}</span>
+        <span class="party-sub" style="color:${em.color}">${em.glyph} ${h.name}</span>
+      </div>
+      <div class="party-pips" aria-hidden="true">
+        <span class="${cd.q <= 0.05 ? 'on' : ''}"></span>
+        <span class="${cd.e <= 0.05 ? 'on' : ''}"></span>
+        <span class="${cd.r <= 0.05 ? 'on' : ''}"></span>
+      </div>
+      <kbd class="party-key">F${idx + 1}</kbd>
+      ${isActive ? '<span class="party-live" title="Aktif">●</span>' : readyCount === 3 ? '' : ''}
+    </button>`;
+  }).join('');
+
+  el.querySelectorAll<HTMLButtonElement>('[data-switch-hero]').forEach((b) =>
+    b.addEventListener('click', () => engine.switchHero(b.dataset.switchHero as HeroClassId))
+  );
+}
+
+export function renderCodexPanel(snap: UISnapshot, activeCat: LoreEntry['category']): void {
+  const el = document.getElementById('codex-body');
+  if (!el) return;
+  const unlocked = new Set(snap.world.unlockedLoreIds ?? []);
+  const entries = LORE_ENTRIES.filter((e) => e.category === activeCat);
+  const countEl = document.getElementById('codex-count');
+  if (countEl) countEl.textContent = `${unlocked.size} / ${LORE_ENTRIES.length} Terbuka`;
+
+  el.innerHTML = entries
+    .map((e) => {
+      const open = unlocked.has(e.id);
+      return `<div class="upg-item ${open ? 'codex-unlocked' : 'codex-locked'}" style="border-color:${open ? `${e.accent}88` : 'rgba(255,255,255,0.12)'}">
+        <div>
+          <div class="upg-item-head">
+            <span class="upg-item-title" style="color:${open ? e.accent : '#8d9b93'}">${open ? e.title : 'Arsip Belum Ditemukan'}</span>
+            <span class="upg-tier-tag">${open ? e.subtitle : 'Prasasti Terkunci'}</span>
+          </div>
+          <p class="upg-item-desc" style="white-space:pre-line">${open ? e.body : 'Jelajahi Desa Kiki & wilayah hutan untuk menemukan Prasasti Lore ini.'}</p>
+        </div>
+      </div>`;
+    })
+    .join('');
+}
 
 export function renderHeroSelect(engine: GameEngine, activeHero: HeroClassId): void {
   const el = byId('hero-select-grid');

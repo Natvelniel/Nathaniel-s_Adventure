@@ -1,8 +1,10 @@
+import { getDefaultUnlockedLoreIds } from './lore';
 import { createInitialProgression, createInitialPresets, EMPTY_EQUIPPED } from './progression';
 import { createInitialWorldProgress } from './world';
 import type { GameSettings, SaveData, WorldZoneId } from './types';
 
-const SAVE_KEY = 'kiki_forest_save_v3';
+const SAVE_KEY = 'kiki_forest_save_v5';
+const LEGACY_V3_KEY = 'kiki_forest_save_v3';
 const LEGACY_V2_KEY = 'kiki_forest_save_v2';
 
 export function defaultSettings(): GameSettings {
@@ -24,7 +26,10 @@ export function saveGame(data: SaveData): void {
 
 export function loadGame(): SaveData | null {
   try {
-    const raw = localStorage.getItem(SAVE_KEY) ?? localStorage.getItem(LEGACY_V2_KEY);
+    const raw =
+      localStorage.getItem(SAVE_KEY) ??
+      localStorage.getItem(LEGACY_V3_KEY) ??
+      localStorage.getItem(LEGACY_V2_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<SaveData & { levelIndex?: number }>;
     if (!parsed.progression) return null;
@@ -38,28 +43,49 @@ export function loadGame(): SaveData | null {
       consumables: { ...base.consumables, ...(parsed.progression.consumables ?? {}) },
       equipped: { ...EMPTY_EQUIPPED, ...(parsed.progression.equipped ?? {}) },
       inventory: Array.isArray(parsed.progression.inventory) ? parsed.progression.inventory : [],
-      presets: Array.isArray(parsed.progression.presets) && parsed.progression.presets.length === 3
-        ? parsed.progression.presets
-        : createInitialPresets(),
+      presets:
+        Array.isArray(parsed.progression.presets) && parsed.progression.presets.length === 3
+          ? parsed.progression.presets
+          : createInitialPresets(),
     };
     prog.potions = prog.consumables.potion;
 
     const defaultZone: WorldZoneId =
       parsed.currentZone ??
-      (parsed.levelIndex === 2 ? 'zone_2' : parsed.levelIndex === 1 ? 'zone_1' : parsed.levelIndex === 0 ? 'zone_0' : 'outpost');
+      (parsed.levelIndex === 2
+        ? 'zone_2'
+        : parsed.levelIndex === 1
+          ? 'zone_1'
+          : parsed.levelIndex === 0
+            ? 'zone_0'
+            : 'outpost');
 
     const worldBase = createInitialWorldProgress();
+    const defaultLore = getDefaultUnlockedLoreIds();
+    const mergedLore = Array.from(
+      new Set([
+        ...defaultLore,
+        ...(Array.isArray(parsed.world?.unlockedLoreIds) ? parsed.world.unlockedLoreIds : []),
+      ])
+    );
+
     const world = parsed.world
       ? {
           discovered: Array.isArray(parsed.world.discovered) ? parsed.world.discovered : worldBase.discovered,
           clearedDungeons: Array.isArray(parsed.world.clearedDungeons) ? parsed.world.clearedDungeons : [],
-          defeatedZoneBosses: Array.isArray(parsed.world.defeatedZoneBosses) ? parsed.world.defeatedZoneBosses : [],
-          quests: Array.isArray(parsed.world.quests) && parsed.world.quests.length > 0 ? parsed.world.quests : worldBase.quests,
+          defeatedZoneBosses: Array.isArray(parsed.world.defeatedZoneBosses)
+            ? parsed.world.defeatedZoneBosses
+            : [],
+          quests:
+            Array.isArray(parsed.world.quests) && parsed.world.quests.length > 0
+              ? parsed.world.quests
+              : worldBase.quests,
+          unlockedLoreIds: mergedLore,
         }
       : worldBase;
 
     return {
-      version: 3,
+      version: 5,
       currentZone: defaultZone,
       progression: prog,
       world,
@@ -89,6 +115,7 @@ export function loadGame(): SaveData | null {
 export function clearSave(): void {
   try {
     localStorage.removeItem(SAVE_KEY);
+    localStorage.removeItem(LEGACY_V3_KEY);
     localStorage.removeItem(LEGACY_V2_KEY);
   } catch {
     // Ignore

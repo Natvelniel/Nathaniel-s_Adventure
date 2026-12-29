@@ -1,11 +1,12 @@
-import type { DungeonId, LevelDefinition, WorldNode, WorldProgress, WorldZoneId } from './types';
+import { getDefaultUnlockedLoreIds } from './lore';
 import { createInitialQuests } from './quests';
+import type { DungeonId, LevelDefinition, WorldNode, WorldProgress, WorldZoneId } from './types';
 
 export const WORLD_NODES: WorldNode[] = [
   {
     id: 'outpost',
-    name: 'Kiki Outpost',
-    subtitle: 'Perkemahan Aman · 4 NPC & Hero Shrine',
+    name: 'Desa Kiki',
+    subtitle: 'Suaka Aman · 4 NPC · Papan Misi · Gerbang Utara',
     kind: 'hub',
     levelIndex: -1,
     xPct: 50,
@@ -16,7 +17,7 @@ export const WORLD_NODES: WorldNode[] = [
   {
     id: 'zone_0',
     name: 'Whispering Canopy',
-    subtitle: 'Wilayah I · Boss: Gnarlroot',
+    subtitle: 'Wilayah I · Boss: Gnarlroot (Lemah: Fire)',
     kind: 'zone',
     levelIndex: 0,
     xPct: 36,
@@ -38,7 +39,7 @@ export const WORLD_NODES: WorldNode[] = [
   {
     id: 'zone_1',
     name: 'Hollow Marsh',
-    subtitle: 'Wilayah II · Boss: Vespera',
+    subtitle: 'Wilayah II · Boss: Vespera (Lemah: Volt)',
     kind: 'zone',
     levelIndex: 1,
     xPct: 65,
@@ -87,6 +88,7 @@ export function createInitialWorldProgress(): WorldProgress {
     clearedDungeons: [],
     defeatedZoneBosses: [],
     quests: createInitialQuests(),
+    unlockedLoreIds: getDefaultUnlockedLoreIds(),
   };
 }
 
@@ -97,44 +99,61 @@ export function discoverNode(world: WorldProgress, id: WorldZoneId | DungeonId):
 }
 
 export function buildOutpostLevel(): LevelDefinition {
-  const width = 1280;
-  const height = 960;
+  const width = 1920;
+  const height = 1400;
   const cx = width / 2;
   const cy = height / 2 + 40;
+  const gateX = cx;
+  const gateY = 128;
 
   const trees = [];
-  for (let x = 32; x <= width - 32; x += 92) {
-    trees.push({ x, y: 32, radius: 26, canopyRadius: 58, hueShift: 0, variant: 'pine' as const });
-    trees.push({ x, y: height - 32, radius: 26, canopyRadius: 58, hueShift: 0, variant: 'ancient' as const });
+  // Dense perimeter forest framing the village, leaving the North Village Gate open!
+  for (let x = 36; x <= width - 36; x += 92) {
+    if (Math.abs(x - gateX) > 125) {
+      trees.push({ x, y: 38, radius: 26, canopyRadius: 62, hueShift: 0, variant: 'pine' as const });
+    }
+    trees.push({ x, y: height - 38, radius: 26, canopyRadius: 62, hueShift: 0, variant: 'ancient' as const });
   }
-  for (let y = 115; y <= height - 115; y += 92) {
-    trees.push({ x: 32, y, radius: 26, canopyRadius: 58, hueShift: 0, variant: 'pine' as const });
-    trees.push({ x: width - 32, y, radius: 26, canopyRadius: 58, hueShift: 0, variant: 'ancient' as const });
+  for (let y = 120; y <= height - 120; y += 92) {
+    trees.push({ x: 38, y, radius: 26, canopyRadius: 62, hueShift: 0, variant: 'pine' as const });
+    trees.push({ x: width - 38, y, radius: 26, canopyRadius: 62, hueShift: 0, variant: 'ancient' as const });
+  }
+  // Decorative interior courtyard trees giving cozy depth without blocking pathways
+  const decorSpots = [
+    { x: cx - 580, y: cy - 360, variant: 'ancient' as const },
+    { x: cx + 580, y: cy - 360, variant: 'ancient' as const },
+    { x: cx - 640, y: cy + 320, variant: 'pine' as const },
+    { x: cx + 640, y: cy + 320, variant: 'pine' as const },
+    { x: cx - 220, y: cy - 340, variant: 'pine' as const },
+    { x: cx + 220, y: cy - 340, variant: 'pine' as const },
+  ];
+  for (const s of decorSpots) {
+    trees.push({ x: s.x, y: s.y, radius: 24, canopyRadius: 56, hueShift: 0, variant: s.variant });
   }
 
   return {
     index: -1,
     isHub: true,
-    name: 'Kiki Outpost',
-    subtitle: 'Perkemahan Aman Para Penyintas',
+    name: 'Desa Kiki',
+    subtitle: 'Suaka Api Unggun · Kuartet Penjelajah',
     width,
     height,
     ambientColor: '#132620',
-    groundColor: '#182b23',
-    fogOpacity: 0.34,
+    groundColor: '#18241d',
+    fogOpacity: 0.3,
     fogTint: '#091411',
     spawn: { x: cx, y: cy + 120 },
     campfirePos: { x: cx, y: cy },
-    merchantPos: { x: cx + 195, y: cy - 30 },
-    gatePos: { x: cx, y: 92 },
-    gateWidth: 220,
-    gateY: 92,
+    merchantPos: { x: cx + 310, y: cy - 40 },
+    gatePos: { x: gateX, y: gateY },
+    gateWidth: 210,
+    gateY,
     gateOpen: true,
     bossArenaCenter: { x: cx, y: -400 },
     bossArenaRadius: 10,
     bossKind: 'gnarlroot',
-    objectivePuzzle: 'Temui 4 NPC, atur Hero & Build, lalu tekan M untuk menjelajah!',
-    objectiveBoss: 'Temui 4 NPC, atur Hero & Build, lalu tekan M untuk menjelajah!',
+    objectivePuzzle: 'Jelajahi Desa Kiki, tekan F1–F4 untuk ganti hero, lalu keluar lewat Gerbang Utara!',
+    objectiveBoss: 'Jelajahi Desa Kiki, tekan F1–F4 untuk ganti hero, lalu keluar lewat Gerbang Utara!',
     trees,
     walls: [],
     hazards: [],
@@ -144,59 +163,105 @@ export function buildOutpostLevel(): LevelDefinition {
         kind: 'campfire',
         x: cx,
         y: cy,
-        radius: 36,
-        label: 'Api Unggun · Pulihkan HP, Minyak & Upgrade',
+        radius: 38,
+        label: 'Api Unggun Besar · Pulihkan HP, Minyak & Tempa',
+      },
+      {
+        id: 'hub-board',
+        kind: 'quest_board',
+        x: cx + 118,
+        y: cy + 28,
+        radius: 30,
+        label: 'Papan Misi Desa (Buka Quest Log)',
+      },
+      {
+        id: 'hub-gate',
+        kind: 'village_gate',
+        x: gateX,
+        y: gateY + 26,
+        radius: 56,
+        label: 'Gerbang Utara · Keluar ke Whispering Canopy',
       },
       {
         id: 'hub-shrine',
         kind: 'hero_shrine',
         x: cx,
-        y: cy - 165,
-        radius: 34,
-        label: 'Hero Shrine (Ganti Kelas: Fighter/Archer/Assassin/Mage)',
+        y: cy - 230,
+        radius: 36,
+        label: 'Hero Shrine · Info Kuartet & Preset Build',
       },
-      {
-        id: 'npc-kaelen',
-        kind: 'npc',
-        npcId: 'kaelen',
-        x: cx + 195,
-        y: cy - 30,
-        radius: 30,
-        label: 'Kaelen · Pedagang (Beli/Jual Gear & Buff)',
-      },
+      // District West: Blacksmith Forge
       {
         id: 'npc-eryna',
         kind: 'npc',
         npcId: 'eryna',
-        x: cx - 195,
-        y: cy - 30,
-        radius: 30,
+        x: cx - 310,
+        y: cy - 40,
+        radius: 32,
         label: 'Eryna · Pandai Besi (Tempa & Reforge Elemen)',
+        ambientBubble: 'Tiga gear berelemen sama = Synergy dahsyat!',
       },
+      // District East: Merchant Plaza
+      {
+        id: 'npc-kaelen',
+        kind: 'npc',
+        npcId: 'kaelen',
+        x: cx + 310,
+        y: cy - 40,
+        radius: 32,
+        label: 'Kaelen · Pedagang (Beli/Jual Gear & Buff)',
+        ambientBubble: 'Diskon spesial sebelum kabut makin pekat!',
+      },
+      // District South-West: Scout Watchpost & Training Dummy
       {
         id: 'npc-sylas',
         kind: 'npc',
         npcId: 'sylas',
-        x: cx - 175,
-        y: cy + 125,
-        radius: 30,
-        label: 'Sylas · Pengintai (Side Quest Bounty)',
+        x: cx - 290,
+        y: cy + 215,
+        radius: 32,
+        label: 'Sylas · Pengintai (Misi Bounty)',
+        ambientBubble: 'Coba combo Triad di boneka latihan sana!',
       },
+      {
+        id: 'hub-dummy',
+        kind: 'training_dummy',
+        x: cx - 420,
+        y: cy + 235,
+        radius: 26,
+        label: 'Boneka Latihan (Tes Combo F1–F4 & Elemental Triad)',
+        dummyTotalDmg: 0,
+        dummyResetTimer: 0,
+      },
+      // District South-East: Herbalist Garden & Lore Tablet
       {
         id: 'npc-mora',
         kind: 'npc',
         npcId: 'mora',
-        x: cx + 175,
-        y: cy + 125,
-        radius: 30,
-        label: 'Mora · Ahli Herbal (Side Quest & Lore)',
+        x: cx + 290,
+        y: cy + 215,
+        radius: 32,
+        label: 'Mora · Ahli Herbal & Lore (Side Quest)',
+        ambientBubble: 'Kiki tidak jahat... ia hanya terluka.',
       },
+      {
+        id: 'lore-village-1',
+        kind: 'lore_tablet',
+        loreId: 'shattered_veil',
+        x: cx + 435,
+        y: cy + 225,
+        radius: 28,
+        label: 'Baca Prasasti Kuno (Buka Lore Codex)',
+        title: 'Tragedi Kiki, Penjaga yang Ketakutan',
+        body: 'Ukiran tua di taman Mora bercerita: Kiki dulu melindungi desa ini dari badai. Saat Segel Empat Cahaya retak, rasa takutnya menjelma menjadi kabut yang menelan seluruh hutan.',
+      },
+      // Flank Dungeon Portals in the northern village terrace
       {
         id: 'portal-dungeon-crypt',
         kind: 'dungeon_portal',
         dungeonId: 'crypt',
-        x: cx - 355,
-        y: cy + 48,
+        x: cx - 430,
+        y: cy - 235,
         radius: 36,
         label: 'Portal Dungeon · Sunken Root Crypt (Lv.1)',
       },
@@ -204,16 +269,16 @@ export function buildOutpostLevel(): LevelDefinition {
         id: 'portal-dungeon-bell',
         kind: 'dungeon_portal',
         dungeonId: 'belltower',
-        x: cx + 355,
-        y: cy + 48,
+        x: cx + 430,
+        y: cy - 235,
         radius: 36,
         label: 'Portal Dungeon · Mistbound Belltower (Lv.2)',
       },
     ],
     enemySpawns: [],
     puzzle: { type: 'rune_order', solved: true },
-    introTitle: 'Selamat Datang di Kiki Outpost',
+    introTitle: 'Desa Kiki — Suaka Empat Cahaya',
     introBody:
-      'Satu-satunya tempat yang tidak tersentuh kabut pekat. Bicara dengan Kaelen, Eryna, Sylas, dan Mora untuk bersiap. Gunakan Hero Shrine untuk berganti kelas, lalu buka World Map (M) untuk memulai ekspedisi!',
+      'Kau dan ketiga kawanmu (Lyra, Vane, Sera) berlindung di bawah api unggun Desa Kiki. Tekan F1–F4 kapan saja untuk bertukar hero utama, kunjungi 4 penjaga desa, lalu lewati Gerbang Utara menuju Whispering Canopy!',
   };
 }

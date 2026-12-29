@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Kiki Forest v4.0 — Hyper-Realistic 2D Action-RPG</title>
+    <title>Kiki Forest v5.0 — Living Village &amp; 4-Hero Squad</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -58,6 +58,7 @@
           <button type="button" id="btn-map-hud" class="icon-btn" aria-label="Buka World Map"><span>Map</span><kbd>M</kbd></button>
           <button type="button" id="btn-quests-hud" class="icon-btn" aria-label="Buka Quest Log"><span>Quest</span><kbd>J</kbd></button>
           <button type="button" id="btn-inv-hud" class="icon-btn" aria-label="Buka Inventori dan Build"><span>Build</span><kbd>I</kbd></button>
+          <button type="button" id="btn-codex-hud" class="icon-btn" aria-label="Buka Lore Codex"><span>Codex</span><kbd>L</kbd></button>
           <button type="button" id="btn-upgrade-hud" class="icon-btn" aria-label="Buka Upgrade"><span>Tempa</span><kbd>Tab</kbd></button>
           <button type="button" id="btn-settings-hud" class="icon-btn square" aria-label="Pengaturan"><span>⚙</span></button>
           <button type="button" id="btn-mute-hud" class="icon-btn square" aria-label="Toggle suara (V)"><span id="mute-icon">♪</span></button>
@@ -74,10 +75,19 @@
             <div id="boss-hp-fill" class="boss-hp-fill"></div>
             <div class="boss-phase-mark" title="Fase 2 (50% HP)"></div>
           </div>
+          <div id="boss-shield-row" class="boss-shield-row hidden"></div>
           <div id="boss-hint" class="boss-hint hidden"></div>
         </div>
 
+        <div id="boss-intro-banner" class="hidden" aria-live="assertive">
+          <div class="boss-intro-eyebrow">PENJAGA TERBANGUN</div>
+          <div id="boss-intro-name" class="boss-intro-name">GNARLROOT</div>
+          <div id="boss-intro-sub" class="boss-intro-sub">Penjaga Akar Kuno</div>
+          <div id="boss-intro-lore" class="boss-intro-lore"></div>
+        </div>
+
         <div id="toast-area"></div>
+        <div id="party-bar" class="party-bar" aria-label="Squad 4-Hero (F1-F4)"></div>
         <div class="consumable-bar" id="consumable-bar"></div>
 
         <div class="hud-bottom">
@@ -94,26 +104,51 @@
 
       <section id="title-screen" class="overlay-screen">
         <div class="title-content">
-          <div class="eyebrow">Action-RPG World · v3.0</div>
+          <div class="title-crest" aria-hidden="true">✦</div>
+          <div class="eyebrow">Action-RPG World · v5.0</div>
           <h1 class="game-title">KIKI FOREST</h1>
           <p class="title-synopsis">
-            Pilih kelas <strong>Fighter, Archer, Assassin, atau Mage</strong>. Susun build 6-slot &amp; kombo
-            <strong>3-of-a-Kind Synergy / Elemental Triad</strong>, jelajahi <strong>World Map &amp; 3 Dungeon</strong>,
-            dan selesaikan misi bersama <strong>Kaelen, Eryna, Sylas, &amp; Mora</strong>!
+            Di bawah kabut <strong>Segel Empat Cahaya</strong>, pimpin kuartet
+            <strong>Nathaniel, Lyra, Vane, &amp; Sera</strong>. Tukar hero langsung di medan perang
+            (<strong>F1–F4</strong>), jelajahi <strong>Desa Kiki</strong>, keluar lewat Gerbang Utara,
+            dan patahkan kutukan hutan purba.
           </p>
           <div class="title-actions">
-            <button type="button" id="btn-start" class="btn primary">Mulai &amp; Pilih Hero</button>
+            <button type="button" id="btn-start" class="btn primary">Mulai Petualangan</button>
             <button type="button" id="btn-continue" class="btn secondary hidden">Lanjutkan Save</button>
             <button type="button" id="btn-title-settings" class="btn ghost">Pengaturan</button>
           </div>
           <div class="controls-strip">
-            <span><kbd>M</kbd> World Map</span>
+            <span><kbd>F1–F4</kbd> Ganti Hero</span>
+            <span><kbd>M</kbd> Peta</span>
+            <span><kbd>L</kbd> Codex</span>
             <span><kbd>J</kbd> Quest</span>
-            <span><kbd>I</kbd> Build &amp; Tas</span>
-            <span><kbd>Tab</kbd> Tempa</span>
+            <span><kbd>I</kbd> Build</span>
             <span><kbd>Q E R</kbd> Skill</span>
             <span><kbd>RMB/C</kbd> Parry</span>
-            <span><kbd>V</kbd> Mute</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- JRPG Bottom Dialogue Box with SVG Portrait & Typewriter -->
+      <section id="jrpg-dialogue" class="jrpg-dialogue hidden" role="dialog" aria-label="Dialog Karakter">
+        <div id="dlg-portrait" class="dlg-portrait"></div>
+        <div class="dlg-content">
+          <div class="dlg-header">
+            <div>
+              <span id="dlg-speaker" class="dlg-speaker">Nathaniel</span>
+              <span id="dlg-role" class="dlg-role">Pewaris Lentera</span>
+            </div>
+            <span id="dlg-tag" class="dlg-tag">DESA KIKI</span>
+          </div>
+          <p id="dlg-text" class="dlg-text"></p>
+          <div id="dlg-symbols" class="dialog-symbols hidden"></div>
+          <div class="dlg-footer">
+            <span id="dlg-hint" class="dlg-hint">Klik / Spasi / F</span>
+            <div class="dlg-actions">
+              <button type="button" id="btn-dlg-npc-act" class="btn gold small-btn hidden">Buka Menu</button>
+              <button type="button" id="btn-dlg-next" class="btn primary small-btn">Lanjut →</button>
+            </div>
           </div>
         </div>
       </section>
@@ -256,6 +291,28 @@
         <div id="world-map-canvas" class="world-map-canvas"></div>
         <div class="modal-footer">
           <button type="button" id="btn-map-resume" class="btn primary">Tutup (M)</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="codex-modal" closedby="any" aria-labelledby="codex-title">
+      <div class="modal-card upgrade-card">
+        <div class="upgrade-header">
+          <div>
+            <div class="modal-eyebrow">ARSIP &amp; LORE · <span id="codex-count">0 / 0 Terbuka</span></div>
+            <h1 id="codex-title" class="dialog-heading">Codex Kiki Forest</h1>
+          </div>
+          <button type="button" id="btn-codex-close" class="icon-btn square" aria-label="Tutup codex">✕</button>
+        </div>
+        <div class="upgrade-tabs" role="tablist">
+          <button type="button" class="tab-btn active" data-codex-tab="kisah" role="tab" aria-selected="true">Kisah</button>
+          <button type="button" class="tab-btn" data-codex-tab="tokoh" role="tab" aria-selected="false">Tokoh</button>
+          <button type="button" class="tab-btn" data-codex-tab="musuh" role="tab" aria-selected="false">Musuh &amp; Bos</button>
+          <button type="button" class="tab-btn" data-codex-tab="triad" role="tab" aria-selected="false">Triad</button>
+        </div>
+        <div id="codex-body" class="upgrade-body"></div>
+        <div class="modal-footer">
+          <button type="button" id="btn-codex-resume" class="btn primary">Tutup (L)</button>
         </div>
       </div>
     </dialog>

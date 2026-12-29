@@ -5,6 +5,8 @@ import { HERO_CLASSES } from '../heroes';
 import { NPCS } from '../npcs';
 import type {
   BossEntity,
+  CompanionEntity,
+  ElementKind,
   EnemyEntity,
   NpcId,
   PlayerProgression,
@@ -13,35 +15,30 @@ import type {
   TreeObstacle,
 } from '../types';
 
-export function drawRealisticTree(ctx: CanvasRenderingContext2D, t: TreeObstacle, time: number): void {
-  const sway = Math.sin(time * 0.95 + t.x * 0.014) * 2.8;
+export function drawTreeTrunk(ctx: CanvasRenderingContext2D, t: TreeObstacle): void {
   ctx.save();
   ctx.translate(t.x, t.y);
 
   // Soft grounded contact shadow
-  ctx.fillStyle = 'rgba(0,0,0,0.46)';
+  ctx.fillStyle = 'rgba(0,0,0,0.44)';
   ctx.beginPath();
-  ctx.ellipse(4, 14, t.canopyRadius * 0.68, t.radius * 0.78, 0, 0, Math.PI * 2);
+  ctx.ellipse(4, 14, t.canopyRadius * 0.62, t.radius * 0.72, 0, 0, Math.PI * 2);
   ctx.fill();
 
   if (t.variant === 'pillar' || t.variant === 'statue') {
-    // Weathered carved stone ruin pillar
     ctx.fillStyle = '#2b2636';
     ctx.beginPath();
     ctx.roundRect(-t.radius, -t.radius * 1.9, t.radius * 2, t.radius * 2.5, 5);
     ctx.fill();
-    // Lit bevel edge
     ctx.fillStyle = '#3d364d';
     ctx.fillRect(-t.radius + 3, -t.radius * 1.85, t.radius * 0.65, t.radius * 2.3);
-    // Cracks & glowing rune seam
-    ctx.strokeStyle = 'rgba(178, 138, 232, 0.42)';
+    ctx.strokeStyle = 'rgba(178, 138, 232, 0.45)';
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.moveTo(0, -t.radius * 1.4);
     ctx.lineTo(-4, -t.radius * 0.6);
     ctx.lineTo(3, t.radius * 0.1);
     ctx.stroke();
-    // Capital top cap
     ctx.fillStyle = '#473f59';
     ctx.beginPath();
     ctx.roundRect(-t.radius - 4, -t.radius * 2.1, t.radius * 2 + 8, 12, 3);
@@ -70,9 +67,29 @@ export function drawRealisticTree(ctx: CanvasRenderingContext2D, t: TreeObstacle
   ctx.fillStyle = '#433124';
   ctx.fillRect(-t.radius * 0.36, -t.radius * 1.2, t.radius * 0.28, t.radius * 1.65);
 
+  ctx.restore();
+}
+
+export function drawTreeCanopyOverhead(
+  ctx: CanvasRenderingContext2D,
+  t: TreeObstacle,
+  time: number,
+  playerX: number,
+  playerY: number
+): void {
+  if (t.variant === 'pillar' || t.variant === 'statue') return;
+  const sway = Math.sin(time * 0.95 + t.x * 0.014) * 2.8;
+
+  // Fade gently when player walks behind the tree canopy
+  const behind = playerY < t.y + 8 && Math.abs(playerX - t.x) < t.canopyRadius + 18 && t.y - playerY < t.canopyRadius + 46;
+  ctx.save();
+  ctx.translate(t.x, t.y);
+  if (behind) ctx.globalAlpha = 0.42;
+
   if (t.variant === 'dead') {
     ctx.strokeStyle = '#3b2e26';
     ctx.lineWidth = 5.5;
+    ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(0, -14);
     ctx.quadraticCurveTo(-14, -30, -26 + sway, -50);
@@ -85,7 +102,6 @@ export function drawRealisticTree(ctx: CanvasRenderingContext2D, t: TreeObstacle
     return;
   }
 
-  // Multi-tiered foliage clusters for realistic depth
   const darkCol = t.variant === 'ancient' ? '#0f2319' : '#122b1e';
   const midCol = t.variant === 'ancient' ? '#1c3b2c' : '#214732';
   const hiCol = t.variant === 'ancient' ? '#2e5d45' : '#356c4c';
@@ -109,130 +125,128 @@ export function drawRealisticTree(ctx: CanvasRenderingContext2D, t: TreeObstacle
   ctx.restore();
 }
 
+export function drawRealisticTree(ctx: CanvasRenderingContext2D, t: TreeObstacle, time: number): void {
+  drawTreeTrunk(ctx, t);
+  drawTreeCanopyOverhead(ctx, t, time, -9999, -9999);
+}
+
+/** Layer 6: ground clutter, lower walls, anvil/crates/garden beds, and the NPC body itself. */
 export function drawNpcWithBuilding(
   ctx: CanvasRenderingContext2D,
   npcId: NpcId,
   x: number,
   y: number,
   time: number,
-  quests: QuestState[]
+  _quests: QuestState[]
 ): void {
   const npc = NPCS[npcId];
   ctx.save();
   ctx.translate(x, y);
 
-  // Building / Stall behind each NPC
   if (npcId === 'kaelen') {
-    // Merchant Tent / Awning
     ctx.fillStyle = 'rgba(0,0,0,0.4)';
     ctx.beginPath();
-    ctx.ellipse(0, -14, 52, 22, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, -10, 56, 22, 0, 0, Math.PI * 2);
     ctx.fill();
-    // Wooden crates
+    // Wooden crates & rug
+    ctx.fillStyle = 'rgba(84, 48, 76, 0.78)';
+    ctx.beginPath();
+    ctx.roundRect(-34, 6, 68, 18, 5);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(217, 181, 108, 0.45)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
     ctx.fillStyle = '#5a3d24';
-    ctx.fillRect(-44, -22, 20, 18);
-    ctx.fillRect(26, -18, 18, 16);
+    ctx.fillRect(-48, -22, 22, 18);
+    ctx.fillRect(28, -18, 20, 16);
     ctx.strokeStyle = '#332011';
     ctx.lineWidth = 1.5;
-    ctx.strokeRect(-44, -22, 20, 18);
-    ctx.strokeRect(26, -18, 18, 16);
-    // Tent poles & striped cloth roof
-    ctx.fillStyle = '#2d4c5c';
-    ctx.beginPath();
-    ctx.roundRect(-42, -56, 84, 34, 6);
-    ctx.fill();
-    ctx.fillStyle = '#d9b56c';
-    for (let sx = -32; sx <= 28; sx += 20) {
-      ctx.fillRect(sx, -56, 8, 34);
-    }
-    ctx.strokeStyle = '#1b2d36';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(-42, -56, 84, 34);
-    // Rug under merchant
-    ctx.fillStyle = 'rgba(84, 48, 76, 0.72)';
-    ctx.beginPath();
-    ctx.roundRect(-28, 6, 56, 16, 4);
-    ctx.fill();
+    ctx.strokeRect(-48, -22, 22, 18);
+    ctx.strokeRect(28, -18, 20, 16);
+    // Support poles
+    ctx.fillStyle = '#3c2a1b';
+    ctx.fillRect(-42, -52, 4, 34);
+    ctx.fillRect(38, -52, 4, 34);
   } else if (npcId === 'eryna') {
-    // Blacksmith Forge Hut
-    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillStyle = 'rgba(0,0,0,0.44)';
     ctx.beginPath();
-    ctx.ellipse(0, -16, 56, 24, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, -12, 60, 24, 0, 0, Math.PI * 2);
     ctx.fill();
-    // Stone forge house
+    // Stone lower wall + glowing furnace arch
     ctx.fillStyle = '#363230';
     ctx.beginPath();
-    ctx.roundRect(-46, -64, 92, 42, 4);
+    ctx.roundRect(-48, -54, 96, 36, 4);
     ctx.fill();
-    // Glowing furnace arch
     ctx.fillStyle = '#ff7b29';
     ctx.beginPath();
-    ctx.arc(0, -34, 12, Math.PI, 0);
+    ctx.arc(0, -28, 12, Math.PI, 0);
     ctx.fill();
     ctx.fillStyle = '#ffe18d';
     ctx.beginPath();
-    ctx.arc(0, -32, 6, Math.PI, 0);
+    ctx.arc(0, -26, 6.5 + Math.sin(time * 10) * 1.2, Math.PI, 0);
     ctx.fill();
-    // Roof overhang
-    ctx.fillStyle = '#4a2b20';
-    ctx.beginPath();
-    ctx.moveTo(-54, -56);
-    ctx.lineTo(0, -82);
-    ctx.lineTo(54, -56);
-    ctx.closePath();
-    ctx.fill();
-    // Anvil
+    // Anvil & weapon rack
     ctx.fillStyle = '#25292e';
-    ctx.fillRect(-30, -8, 18, 9);
-    ctx.fillRect(-26, 0, 10, 6);
+    ctx.fillRect(-34, -6, 20, 9);
+    ctx.fillRect(-29, 2, 10, 6);
+    ctx.fillStyle = '#4c3423';
+    ctx.fillRect(28, -18, 16, 18);
+    ctx.strokeStyle = '#b9c6cc';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(32, -4);
+    ctx.lineTo(32, -26);
+    ctx.moveTo(38, -4);
+    ctx.lineTo(38, -24);
+    ctx.stroke();
   } else if (npcId === 'sylas') {
-    // Scout Wooden Watchpost & Banner
     ctx.fillStyle = 'rgba(0,0,0,0.35)';
     ctx.beginPath();
-    ctx.ellipse(-18, -14, 28, 12, 0, 0, Math.PI * 2);
+    ctx.ellipse(-18, -12, 30, 12, 0, 0, Math.PI * 2);
     ctx.fill();
-    // Wooden palisade
     ctx.fillStyle = '#4a3525';
-    for (let i = -38; i <= -12; i += 8) {
+    for (let i = -40; i <= -10; i += 8) {
       ctx.fillRect(i, -38, 6, 30);
     }
-    // Fluttering banner
     const wave = Math.sin(time * 3.5) * 4;
     ctx.fillStyle = '#2f241c';
-    ctx.fillRect(22, -62, 4, 62);
+    ctx.fillRect(24, -62, 4, 62);
     ctx.fillStyle = '#2d6a4f';
     ctx.beginPath();
-    ctx.moveTo(26, -60);
-    ctx.lineTo(48 + wave, -52);
-    ctx.lineTo(42 + wave, -42);
-    ctx.lineTo(26, -38);
+    ctx.moveTo(28, -60);
+    ctx.lineTo(52 + wave, -52);
+    ctx.lineTo(44 + wave, -42);
+    ctx.lineTo(28, -38);
     ctx.closePath();
     ctx.fill();
   } else if (npcId === 'mora') {
-    // Herbalist Garden Shelter & Moonpetal bed
     ctx.fillStyle = 'rgba(0,0,0,0.38)';
     ctx.beginPath();
-    ctx.ellipse(0, -14, 46, 18, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, -12, 50, 19, 0, 0, Math.PI * 2);
     ctx.fill();
-    // Herb flowerbed
+    // Herb flowerbed + bubbling cauldron
     ctx.fillStyle = '#2c221b';
     ctx.beginPath();
-    ctx.roundRect(16, -24, 34, 24, 6);
+    ctx.roundRect(16, -24, 38, 26, 6);
     ctx.fill();
     for (let i = 0; i < 4; i++) {
       ctx.fillStyle = i % 2 === 0 ? '#c485ff' : '#7ee6e8';
       ctx.beginPath();
-      ctx.arc(24 + (i % 2) * 16, -16 + Math.floor(i / 2) * 10, 3.5, 0, Math.PI * 2);
+      ctx.arc(25 + (i % 2) * 18, -16 + Math.floor(i / 2) * 10, 3.8, 0, Math.PI * 2);
       ctx.fill();
     }
-    // Mossy shelter roof
-    ctx.fillStyle = '#29402e';
+    // Lower wooden walls of shelter
+    ctx.fillStyle = '#332820';
+    ctx.fillRect(-40, -34, 48, 20);
+    // Cauldron
+    ctx.fillStyle = '#22262b';
     ctx.beginPath();
-    ctx.roundRect(-42, -52, 54, 30, 8);
+    ctx.arc(-28, 2, 10, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = '#6fe08f';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
+    ctx.fillStyle = '#8affc4';
+    ctx.beginPath();
+    ctx.ellipse(-28, -1, 6.5, 3.5 + Math.sin(time * 5) * 0.6, 0, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   // NPC Character Silhouette
@@ -241,11 +255,9 @@ export function drawNpcWithBuilding(
   ctx.beginPath();
   ctx.ellipse(0, 14, 14, 6, 0, 0, Math.PI * 2);
   ctx.fill();
-  // Boots
   ctx.fillStyle = '#1b1815';
   ctx.fillRect(-7, 7, 5, 7);
   ctx.fillRect(2, 7, 5, 7);
-  // Cloak / torso shoulders
   ctx.fillStyle = npc.color;
   ctx.beginPath();
   ctx.roundRect(-12, -10 + bob, 24, 20, 7);
@@ -253,7 +265,6 @@ export function drawNpcWithBuilding(
   ctx.strokeStyle = npc.accent;
   ctx.lineWidth = 2;
   ctx.stroke();
-  // Head & hair/hood
   ctx.fillStyle = '#eecab0';
   ctx.beginPath();
   ctx.arc(0, -14 + bob, 7.5, 0, Math.PI * 2);
@@ -262,31 +273,154 @@ export function drawNpcWithBuilding(
   ctx.beginPath();
   ctx.arc(0, -16 + bob, 8, Math.PI, 0);
   ctx.fill();
-
-  // Held tool/lantern
   ctx.fillStyle = npc.accent;
   ctx.beginPath();
   ctx.arc(15, -4 + bob, 4.2, 0, Math.PI * 2);
   ctx.fill();
 
-  // Name tag
-  ctx.font = '700 10.5px "Plus Jakarta Sans", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = 'rgba(0,0,0,0.85)';
-  ctx.strokeText(npc.name.toUpperCase(), 0, -30);
-  ctx.fillStyle = npc.accent;
-  ctx.fillText(npc.name.toUpperCase(), 0, -30);
+  ctx.restore();
+}
 
-  // Quest indicator ! or ?
-  const hasReady = quests.some((q) => q.giverNpc === npcId && q.status === 'ready');
-  const hasAvail = quests.some((q) => q.giverNpc === npcId && q.status === 'available');
-  if (hasReady || hasAvail) {
-    ctx.font = '800 20px sans-serif';
-    ctx.strokeText(hasReady ? '?' : '!', 0, -45 + Math.sin(time * 5.5) * 2.5);
-    ctx.fillStyle = hasReady ? '#6ef5a4' : '#ffd257';
-    ctx.fillText(hasReady ? '?' : '!', 0, -45 + Math.sin(time * 5.5) * 2.5);
+/** Layer 7: Elevated roofs rendered above players walking behind NPC stalls/houses with proximity fade! */
+export function drawNpcRoofOverhead(
+  ctx: CanvasRenderingContext2D,
+  npcId: NpcId,
+  x: number,
+  y: number,
+  playerX: number,
+  playerY: number
+): void {
+  if (npcId === 'sylas') return;
+  const behind = playerY < y - 6 && Math.abs(playerX - x) < 76 && y - playerY < 105;
+  ctx.save();
+  ctx.translate(x, y);
+  if (behind) ctx.globalAlpha = 0.42;
+
+  if (npcId === 'kaelen') {
+    ctx.fillStyle = '#2d4c5c';
+    ctx.beginPath();
+    ctx.roundRect(-48, -60, 96, 36, 7);
+    ctx.fill();
+    ctx.fillStyle = '#d9b56c';
+    for (let sx = -36; sx <= 34; sx += 22) {
+      ctx.fillRect(sx, -60, 9, 36);
+    }
+    ctx.strokeStyle = '#1b2d36';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(-48, -60, 96, 36);
+  } else if (npcId === 'eryna') {
+    // Stone chimney + warm pitched roof
+    ctx.fillStyle = '#3f3a37';
+    ctx.fillRect(22, -92, 16, 32);
+    ctx.fillStyle = '#532d21';
+    ctx.beginPath();
+    ctx.moveTo(-58, -50);
+    ctx.lineTo(0, -88);
+    ctx.lineTo(58, -50);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#2d160f';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  } else if (npcId === 'mora') {
+    ctx.fillStyle = '#294530';
+    ctx.beginPath();
+    ctx.roundRect(-46, -56, 60, 32, 10);
+    ctx.fill();
+    ctx.strokeStyle = '#6fe08f';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
   }
+  ctx.restore();
+}
+
+export function drawCompanionEntity(
+  ctx: CanvasRenderingContext2D,
+  c: CompanionEntity,
+  time: number
+): void {
+  const hero = HERO_CLASSES[c.heroClass];
+  const moving = Math.hypot(c.vx, c.vy) > 10;
+  const stride = moving ? Math.sin(c.walkCycle * 12) * 3.8 : 0;
+  const bob = moving ? Math.abs(Math.cos(c.walkCycle * 12)) * -1.6 : Math.sin(time * 2.6 + c.x * 0.02) * 0.8;
+
+  ctx.save();
+  ctx.translate(c.x, c.y);
+
+  // Subtle companion ring (differentiated from active hero's golden selection ring)
+  ctx.strokeStyle = c.switchGlowTimer > 0 ? '#ffffff' : `${hero.trimColor}88`;
+  ctx.lineWidth = c.switchGlowTimer > 0 ? 3 : 1.6;
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath();
+  ctx.ellipse(0, 12, 16, 7.5, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  ctx.beginPath();
+  ctx.ellipse(0, 13, 13, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Boots
+  ctx.fillStyle = '#1b1713';
+  ctx.beginPath();
+  ctx.ellipse(-4.5, 9 + stride * 0.4, 3.2, 4.2, 0, 0, Math.PI * 2);
+  ctx.ellipse(4.5, 9 - stride * 0.4, 3.2, 4.2, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Torso slightly smaller than lead hero for clear visual hierarchy
+  ctx.fillStyle = c.hitFlashTimer > 0 ? '#ffaaaa' : hero.cloakColor;
+  ctx.beginPath();
+  ctx.roundRect(-10.5, -8 + bob, 21, 17, 7);
+  ctx.fill();
+  ctx.strokeStyle = hero.trimColor;
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+
+  // Head
+  ctx.fillStyle = '#f0cfb0';
+  ctx.beginPath();
+  ctx.arc(0, -12 + bob, 6.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = c.heroClass === 'assassin' ? '#20182b' : c.heroClass === 'mage' ? '#29355c' : c.heroClass === 'archer' ? '#3d5a42' : '#3a2b20';
+  ctx.beginPath();
+  ctx.arc(0, -14 + bob, 7.2, Math.PI * 0.92, Math.PI * 2.08);
+  ctx.fill();
+
+  // Mini class weapon dot
+  const wx = Math.cos(c.angle) * 14;
+  const wy = Math.sin(c.angle) * 10 + bob;
+  ctx.fillStyle = hero.trimColor;
+  ctx.beginPath();
+  ctx.arc(wx, wy, 3.4, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+export function drawElementalShield(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  shieldElement: ElementKind,
+  time: number
+): void {
+  const em = ELEMENT_META[shieldElement];
+  ctx.save();
+  ctx.strokeStyle = em.color;
+  ctx.fillStyle = em.bg;
+  ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  const r = radius + 14 + Math.sin(time * 6) * 2;
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + time * 0.65;
+    const px = Math.cos(a) * r;
+    const py = Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
   ctx.restore();
 }
 
@@ -306,6 +440,13 @@ export function drawHeroCharacter(
   ctx.save();
   ctx.translate(p.x, p.y);
   if (stealthed) ctx.globalAlpha = 0.42;
+
+  // Active Hero selection ring under boots
+  ctx.strokeStyle = `${hero.trimColor}bb`;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.ellipse(0, 15, 19, 8.5, 0, 0, Math.PI * 2);
+  ctx.stroke();
 
   // Ground contact shadow
   ctx.fillStyle = 'rgba(0,0,0,0.48)';
@@ -638,6 +779,10 @@ export function drawMonsterEntity(ctx: CanvasRenderingContext2D, e: EnemyEntity,
     ctx.fill();
   }
 
+  if (e.shieldElement) {
+    drawElementalShield(ctx, e.radius, e.shieldElement, time);
+  }
+
   // Glowing eyes
   if (e.kind !== 'mimic') {
     const ex = Math.cos(e.facing) * (e.radius * 0.34);
@@ -766,7 +911,9 @@ export function drawBossEntity(ctx: CanvasRenderingContext2D, b: BossEntity, tim
   ctx.closePath();
   ctx.fill();
 
-  if (b.shielded) {
+  if (b.shieldElement) {
+    drawElementalShield(ctx, b.radius + 4, b.shieldElement, time);
+  } else if (b.shielded) {
     ctx.strokeStyle = 'rgba(130, 240, 255, 0.78)';
     ctx.setLineDash([6, 6]);
     ctx.lineWidth = 2.5;

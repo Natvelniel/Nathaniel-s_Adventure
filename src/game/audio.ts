@@ -185,6 +185,23 @@ export class ForestAudio {
         this.playTone(165, 0.25, 'sawtooth', 0.25, 62);
         setTimeout(() => this.playTone(230, 0.2, 'sawtooth', 0.22, 85), 110);
         break;
+      case 'switchHero':
+        this.playTone(390, 0.09, 'triangle', 0.14, 720);
+        this.playNoise(0.08, 1600, 0.09);
+        break;
+      case 'shieldBreak':
+        this.playTone(980, 0.16, 'square', 0.14, 240);
+        this.playTone(1480, 0.22, 'sine', 0.18, 520);
+        this.playNoise(0.18, 2200, 0.18);
+        break;
+      case 'loreUnlock':
+        [523, 659, 784].forEach((freq, i) => {
+          setTimeout(() => this.playTone(freq, 0.34, 'sine', 0.12, freq * 1.01), i * 80);
+        });
+        break;
+      case 'typewriterBlip':
+        this.playTone(460 + Math.random() * 110, 0.032, 'triangle', 0.04, 380);
+        break;
       case 'step':
         this.playNoise(0.04, 290, 0.04);
         break;
