@@ -309,6 +309,7 @@ export interface EnemyEntity {
   vy: number;
   radius: number;
   hp: number;
+  ghostHp?: number;
   maxHp: number;
   damage: number;
   speed: number;
@@ -340,6 +341,7 @@ export interface BossEntity {
   vy: number;
   radius: number;
   hp: number;
+  ghostHp?: number;
   maxHp: number;
   damage: number;
   speed: number;
@@ -425,12 +427,38 @@ export interface Particle {
 export interface FloatingText {
   x: number;
   y: number;
+  vx?: number;
   vy: number;
+  gravity?: number;
   text: string;
   color: string;
   life: number;
   maxLife: number;
   scale?: number;
+  isCrit?: boolean;
+  isBanner?: boolean;
+}
+
+export interface GroundDecal {
+  x: number;
+  y: number;
+  radius: number;
+  angle: number;
+  kind: 'footprint' | 'blood' | 'scorch' | 'frost' | 'slash';
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
+export interface ShockwaveRing {
+  x: number;
+  y: number;
+  radius: number;
+  maxRadius: number;
+  color: string;
+  lineWidth: number;
+  life: number;
+  maxLife: number;
 }
 
 export interface TreeObstacle {
@@ -668,6 +696,7 @@ export interface UISnapshot {
   heroClass: HeroClassId;
   heroSkillNames: { q: string; e: string; r: string };
   hp: number;
+  ghostHp?: number;
   maxHp: number;
   stamina: number;
   maxStamina: number;

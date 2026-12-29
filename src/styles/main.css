@@ -1055,3 +1055,62 @@ dialog::backdrop {
   height: 100%;
   background: linear-gradient(90deg, #5ad2d4, #ffd257);
 }
+
+/* ================= V4.0 GHOST HP BARS & CINEMATIC POLISH ================= */
+.bar-ghost {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 100%;
+  background: linear-gradient(90deg, #fff1c2, #ffd97a);
+  transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 0;
+}
+
+.hp-bar .bar-fill {
+  position: relative;
+  z-index: 1;
+}
+
+.bar-text {
+  z-index: 2;
+}
+
+.boss-bar {
+  position: relative;
+}
+
+.boss-hp-ghost {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 100%;
+  background: #ffeebb;
+  transition: width 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 0;
+}
+
+.boss-hp-fill {
+  position: relative;
+  z-index: 1;
+}
+
+.boss-phase-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.9);
+  z-index: 2;
+  pointer-events: none;
+}
+
+.hit-flash-ring {
+  animation: hpShake 0.2s ease-out;
+}
+
+@keyframes hpShake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-4px); }
+  75% { transform: translateX(4px); }
+}

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Kiki Forest v3.0 — Action-RPG World</title>
+    <title>Kiki Forest v4.0 — Hyper-Realistic 2D Action-RPG</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -26,6 +26,7 @@
             </div>
             <div class="bar-row">
               <div class="bar hp-bar">
+                <div id="hud-hp-ghost" class="bar-ghost"></div>
                 <div id="hud-hp-fill" class="bar-fill"></div>
                 <span id="hud-hp-text" class="bar-text">100 / 100</span>
               </div>
@@ -68,7 +69,11 @@
             <span id="boss-name">GNARLROOT</span>
             <span id="boss-subtitle">Penjaga Akar</span>
           </div>
-          <div class="boss-bar"><div id="boss-hp-fill" class="boss-hp-fill"></div></div>
+          <div class="boss-bar">
+            <div id="boss-hp-ghost" class="boss-hp-ghost"></div>
+            <div id="boss-hp-fill" class="boss-hp-fill"></div>
+            <div class="boss-phase-mark" title="Fase 2 (50% HP)"></div>
+          </div>
           <div id="boss-hint" class="boss-hint hidden"></div>
         </div>
 

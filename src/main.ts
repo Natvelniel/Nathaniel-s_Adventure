@@ -210,8 +210,10 @@ function updateUI(snap: UISnapshot): void {
   byId('hud-level-badge').textContent = snap.inDungeon ? snap.dungeonLabel : snap.levelName;
   const hpPct = Math.max(0, Math.min(100, (snap.hp / Math.max(1, snap.maxHp)) * 100));
   const hpFill = byId('hud-hp-fill');
+  const hpGhost = byId('hud-hp-ghost');
   hpFill.style.transition = hpPct >= 99.5 ? 'none' : '';
   hpFill.style.width = `${hpPct}%`;
+  hpGhost.style.width = `${hpPct}%`;
   byId('hud-hp-text').textContent = `${snap.hp} / ${snap.maxHp}`;
   byId('hud-stamina-fill').style.width = `${(snap.stamina / Math.max(1, snap.maxStamina)) * 100}%`;
   byId('hud-oil-fill').style.width = `${snap.lanternOil}%`;
@@ -250,7 +252,9 @@ function updateUI(snap: UISnapshot): void {
   if (snap.bossActive) {
     byId('boss-name').textContent = snap.bossName;
     byId('boss-subtitle').textContent = snap.bossSubtitle;
-    byId('boss-hp-fill').style.width = `${Math.max(0, (snap.bossHp / Math.max(1, snap.bossMaxHp)) * 100)}%`;
+    const bossPct = Math.max(0, (snap.bossHp / Math.max(1, snap.bossMaxHp)) * 100);
+    byId('boss-hp-fill').style.width = `${bossPct}%`;
+    byId('boss-hp-ghost').style.width = `${bossPct}%`;
     const hintEl = byId('boss-hint');
     hintEl.textContent = snap.bossHint;
     hintEl.classList.toggle('hidden', !snap.bossHint);

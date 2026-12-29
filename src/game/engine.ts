@@ -64,6 +64,7 @@ import type {
   FloatingText,
   GameMode,
   GameSettings,
+  GroundDecal,
   HeroClassId,
   LevelDefinition,
   NpcId,
@@ -74,6 +75,7 @@ import type {
   Projectile,
   QuestEventType,
   RunStats,
+  ShockwaveRing,
   ShopStockEntry,
   SkillId,
   TelegraphZone,
@@ -114,6 +116,10 @@ export class GameEngine {
   private pickups: PickupOrb[] = [];
   private particles: Particle[] = [];
   private floatingTexts: FloatingText[] = [];
+  private decals: GroundDecal[] = [];
+  private shockwaves: ShockwaveRing[] = [];
+  private footprintTimer = 0;
+  private footprintSide = 1;
   private shopStock: ShopStockEntry[] = [];
   private runStats: RunStats;
 
@@ -271,6 +277,8 @@ export class GameEngine {
     this.projectiles = [];
     this.pickups = [];
     this.floatingTexts = [];
+    this.decals = [];
+    this.shockwaves = [];
     this.particles = [];
 
     if (zone === 'outpost') {
@@ -319,6 +327,8 @@ export class GameEngine {
     this.projectiles = [];
     this.pickups = [];
     this.floatingTexts = [];
+    this.decals = [];
+    this.shockwaves = [];
     this.particles = [];
 
     this.level = buildDungeonRoom(dungeonId, room);
@@ -857,6 +867,16 @@ export class GameEngine {
     this.updateProjectiles(dt, stats);
     this.updatePickups(dt);
     this.updateFloatingTexts(dt);
+    this.updateDecalsAndRings(dt);
+    // Smooth ghostHP trailing bars on enemies and boss
+    for (const e of this.enemies) {
+      if (e.ghostHp === undefined || e.ghostHp < e.hp) e.ghostHp = e.hp;
+      else if (e.ghostHp > e.hp) e.ghostHp = Math.max(e.hp, e.ghostHp - e.maxHp * 0.52 * dt);
+    }
+    if (this.boss) {
+      if (this.boss.ghostHp === undefined || this.boss.ghostHp < this.boss.hp) this.boss.ghostHp = this.boss.hp;
+      else if (this.boss.ghostHp > this.boss.hp) this.boss.ghostHp = Math.max(this.boss.hp, this.boss.ghostHp - this.boss.maxHp * 0.42 * dt);
+    }
 
     const worldMouseX = this.camX - this.viewW / 2 + this.mouseScreenX;
     const worldMouseY = this.camY - this.viewH / 2 + this.mouseScreenY;
@@ -952,6 +972,16 @@ export class GameEngine {
         if (p.stepTimer <= 0) {
           p.stepTimer = 0.28;
           this.audio.play('step');
+        }
+        // Persistent footprints (tapak kaki Nathaniel)
+        this.footprintTimer -= dt;
+        if (this.footprintTimer <= 0) {
+          this.footprintTimer = 0.19;
+          this.footprintSide *= -1;
+          const moveAng = Math.atan2(iy, ix);
+          const offX = -Math.sin(moveAng) * 5 * this.footprintSide;
+          const offY = Math.cos(moveAng) * 5 * this.footprintSide;
+          this.addDecal({ x: p.x + offX, y: p.y + 12 + offY, radius: 4, angle: moveAng, kind: 'footprint', color: '#090f0c', life: 5.2, maxLife: 5.2 });
         }
       }
       p.vx = ix * stats.moveSpeed;
@@ -1396,8 +1426,17 @@ export class GameEngine {
     this.audio.play('legendary');
     this.hitstopTimer = 0.045;
     this.triggerShake(10);
-    this.spawnBurst(x, y, reaction.color, 28);
-    this.spawnFloatingText(x, y - 34, `${reaction.name}!`, reaction.color, 1.38);
+    this.spawnBurst(x, y, reaction.color, 34);
+    this.spawnShockwave(x, y, 16, 175, reaction.color, 7, 0.48);
+    this.addDecal({
+      x, y, radius: 52, angle: Math.random() * Math.PI,
+      kind: reaction.effect === 'deep_freeze' ? 'frost' : 'scorch',
+      color: reaction.color, life: 9, maxLife: 9,
+    });
+    this.floatingTexts.push({
+      x, y: y - 34, vx: 0, vy: -52, gravity: 30, text: `${reaction.name}!`,
+      color: reaction.color, life: 1.05, maxLife: 1.05, scale: 1.18, isBanner: true,
+    });
 
     for (const e of [...this.enemies]) {
       if (dist(x, y, e.x, e.y) < 155) {
@@ -1550,11 +1589,19 @@ export class GameEngine {
       this.audio.play(isCrit ? 'crit' : 'hit');
     }
     this.runStats.damageDealt += finalDmg;
+    if (!isDot) {
+      this.addDecal({
+        x: e.x, y: e.y + 6, radius: 10 + Math.random() * 8, angle: Math.random() * Math.PI,
+        kind: 'blood', color: e.kind === 'mossStalker' || e.kind === 'forestShaman' ? '#2c5c32' : e.kind === 'shadowHusk' ? '#3d1f54' : '#5e1a1a',
+        life: 7.5, maxLife: 7.5,
+      });
+    }
     if (isCrit) {
       this.hitstopTimer = 0.03;
       this.triggerShake(5);
+      this.spawnShockwave(e.x, e.y, 10, 48, '#ffd97a', 3, 0.24);
     }
-    this.spawnFloatingText(e.x, e.y - e.radius - 8, isCrit ? `${finalDmg}!` : `${finalDmg}`, isDot ? '#ff9d57' : isCrit ? '#ffd97a' : '#f4f0e6', isCrit ? 1.22 : 0.95);
+    this.spawnFloatingText(e.x, e.y - e.radius - 8, isCrit ? `${finalDmg}!` : `${finalDmg}`, isDot ? '#ff9d57' : isCrit ? '#ffd97a' : '#f4f0e6', isCrit ? 1.15 : isDot ? 0.85 : 1, isCrit);
 
     if (e.hp <= 0) {
       this.enemies = this.enemies.filter((x) => x.id !== e.id);
@@ -1773,10 +1820,40 @@ export class GameEngine {
   private updateFloatingTexts(dt: number): void {
     for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
       const ft = this.floatingTexts[i];
+      ft.x += (ft.vx ?? 0) * dt;
       ft.y += ft.vy * dt;
+      ft.vy += (ft.gravity ?? 210) * dt;
       ft.life -= dt;
       if (ft.life <= 0) this.floatingTexts.splice(i, 1);
     }
+  }
+
+  private updateDecalsAndRings(dt: number): void {
+    for (let i = this.decals.length - 1; i >= 0; i--) {
+      this.decals[i].life -= dt;
+      if (this.decals[i].life <= 0) this.decals.splice(i, 1);
+    }
+    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+      this.shockwaves[i].life -= dt;
+      if (this.shockwaves[i].life <= 0) this.shockwaves.splice(i, 1);
+    }
+  }
+
+  private addDecal(decal: GroundDecal): void {
+    if (this.decals.length > 90) this.decals.shift();
+    this.decals.push(decal);
+  }
+
+  private spawnShockwave(
+    x: number,
+    y: number,
+    radius: number,
+    maxRadius: number,
+    color: string,
+    lineWidth = 4,
+    life = 0.34
+  ): void {
+    this.shockwaves.push({ x, y, radius, maxRadius, color, lineWidth, life, maxLife: life });
   }
 
   private seedAmbientFireflies(): void {
@@ -1807,8 +1884,20 @@ export class GameEngine {
     }
   }
 
-  private spawnFloatingText(x: number, y: number, text: string, color: string, scale = 1): void {
-    this.floatingTexts.push({ x, y, vy: -38, text, color, life: 0.78, maxLife: 0.78, scale });
+  private spawnFloatingText(x: number, y: number, text: string, color: string, scale = 1, isCrit = false): void {
+    this.floatingTexts.push({
+      x,
+      y,
+      vx: (Math.random() - 0.5) * 68,
+      vy: isCrit ? -135 : -105,
+      gravity: 240,
+      text,
+      color,
+      life: 0.78,
+      maxLife: 0.78,
+      scale,
+      isCrit,
+    });
   }
 
   private render(): void {
@@ -1830,6 +1919,8 @@ export class GameEngine {
         pickups: this.pickups,
         particles: this.particles,
         floatingTexts: this.floatingTexts,
+        decals: this.decals,
+        shockwaves: this.shockwaves,
         camX: this.camX,
         camY: this.camY,
         shakeX,
