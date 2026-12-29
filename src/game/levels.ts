@@ -141,6 +141,7 @@ export function spawnEnemy(
     aggroRange: s.aggroRange,
     patrolPhase: Math.random() * Math.PI * 2,
     effects: [],
+    elementStacks: [],
   };
 }
 
@@ -179,6 +180,7 @@ export function createBoss(
       facing: Math.PI / 2,
       defeated: false,
       effects: [],
+      elementStacks: [],
     };
   }
   if (kind === 'vespera') {
@@ -210,6 +212,7 @@ export function createBoss(
       facing: Math.PI / 2,
       defeated: false,
       effects: [],
+      elementStacks: [],
     };
   }
   const hp = Math.round(900 * dm.enemyHpMult);
@@ -240,6 +243,7 @@ export function createBoss(
     facing: Math.PI / 2,
     defeated: false,
     effects: [],
+    elementStacks: [],
   };
 }
 
@@ -369,6 +373,24 @@ function buildLevel1(): LevelDefinition {
         radius: 26,
         label: 'Buka Peti Terkutuk (Rare+ · Ambush!)',
         opened: false,
+      },
+      {
+        id: 'herb-1a',
+        kind: 'herb',
+        x: 340,
+        y: 1290,
+        radius: 22,
+        label: 'Petik Bunga Moonpetal',
+        opened: false,
+      },
+      {
+        id: 'dp-crypt',
+        kind: 'dungeon_portal',
+        dungeonId: 'crypt',
+        x: 210,
+        y: 960,
+        radius: 34,
+        label: 'Masuk Dungeon: Sunken Root Crypt',
       },
     ],
     enemySpawns: [
@@ -522,6 +544,24 @@ function buildLevel2(): LevelDefinition {
         radius: 26,
         label: 'Buka Peti Terkutuk (Rare+ · Ambush!)',
         opened: false,
+      },
+      {
+        id: 'herb-2a',
+        kind: 'herb',
+        x: 420,
+        y: 1620,
+        radius: 22,
+        label: 'Petik Bunga Moonpetal',
+        opened: false,
+      },
+      {
+        id: 'dp-bell',
+        kind: 'dungeon_portal',
+        dungeonId: 'belltower',
+        x: 1390,
+        y: 1580,
+        radius: 34,
+        label: 'Masuk Dungeon: Mistbound Belltower',
       },
       {
         id: 'al-1',
@@ -701,6 +741,24 @@ function buildLevel3(): LevelDefinition {
         radius: 26,
         label: 'Buka Peti Kuil (Rarity Acak)',
         opened: false,
+      },
+      {
+        id: 'herb-3a',
+        kind: 'herb',
+        x: 360,
+        y: 1350,
+        radius: 22,
+        label: 'Petik Bunga Moonpetal',
+        opened: false,
+      },
+      {
+        id: 'dp-sanctum',
+        kind: 'dungeon_portal',
+        dungeonId: 'sanctum',
+        x: 220,
+        y: 1020,
+        radius: 34,
+        label: 'Masuk Dungeon: Sanctum of Wardens',
       },
     ],
     enemySpawns: [

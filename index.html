@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Kiki Forest v2.0 — Pelarian Nathaniel</title>
+    <title>Kiki Forest v3.0 — Action-RPG World</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -15,16 +15,14 @@
   <body>
     <main id="app">
       <canvas id="game-canvas" aria-label="Arena permainan Kiki Forest"></canvas>
-
       <div id="danger-vignette" aria-hidden="true"></div>
 
-      <!-- HUD Saat Bermain -->
       <div id="hud" class="hidden" aria-live="polite">
         <div class="hud-top-left">
           <div class="player-card">
             <div class="player-header">
-              <span class="player-name">NATHANIEL</span>
-              <span id="hud-level-badge" class="level-badge">Level 1 · Whispering Canopy</span>
+              <span class="player-name" id="hud-hero-label">NATHANIEL · FIGHTER</span>
+              <span id="hud-level-badge" class="level-badge">Kiki Outpost</span>
             </div>
             <div class="bar-row">
               <div class="bar hp-bar">
@@ -33,63 +31,36 @@
               </div>
             </div>
             <div class="bar-row sub-bars">
-              <div class="bar stamina-bar" title="Stamina (Dash & Parry)">
-                <div id="hud-stamina-fill" class="bar-fill"></div>
-              </div>
-              <div class="bar oil-bar" title="Bahan Bakar Lentera">
-                <div id="hud-oil-fill" class="bar-fill"></div>
-              </div>
+              <div class="bar stamina-bar" title="Stamina"><div id="hud-stamina-fill" class="bar-fill"></div></div>
+              <div class="bar oil-bar" title="Minyak Lentera"><div id="hud-oil-fill" class="bar-fill"></div></div>
               <span id="hud-oil-text" class="oil-pct">100%</span>
             </div>
           </div>
 
           <div class="currency-row">
-            <div class="currency-chip gold" title="Gold (Toko Kaelen & Reroll)">
-              <span class="gem-dot gold-dot"></span>
-              <span id="hud-gold">60</span>
-              <small>Gold</small>
-            </div>
-            <div class="currency-chip shards" title="Forest Shards (Tempa & Skill)">
-              <span class="gem-dot shard-dot"></span>
-              <span id="hud-shards">25</span>
-              <small>Shards</small>
-            </div>
-            <div class="currency-chip essence" title="Boss Essence">
-              <span class="gem-dot essence-dot"></span>
-              <span id="hud-essence">0</span>
-            </div>
-            <div class="currency-chip key" title="Kunci Berkarat (Peti Terkunci)">
-              <span>🗝</span>
-              <span id="hud-keys">1</span>
-            </div>
+            <div class="currency-chip gold"><span class="gem-dot gold-dot"></span><span id="hud-gold">85</span><small>Gold</small></div>
+            <div class="currency-chip shards"><span class="gem-dot shard-dot"></span><span id="hud-shards">35</span><small>Shards</small></div>
+            <div class="currency-chip essence"><span class="gem-dot essence-dot"></span><span id="hud-essence">0</span></div>
+            <div class="currency-chip key">🗝 <span id="hud-keys">1</span></div>
           </div>
 
           <div id="hud-objective" class="objective-chip">
             <span class="obj-dot"></span>
-            <span id="hud-objective-text">Cari prasasti rune untuk membuka gerbang</span>
+            <span id="hud-objective-text">Temui 4 NPC di Outpost</span>
           </div>
 
-          <div id="hud-effects" class="effects-strip" aria-label="Buff dan debuff aktif"></div>
+          <div id="hud-synergy-chips" class="effects-strip"></div>
+          <div id="hud-effects" class="effects-strip"></div>
         </div>
 
         <div class="hud-top-right">
-          <button type="button" id="btn-inv-hud" class="icon-btn" aria-label="Buka Tas dan Perlengkapan">
-            <span>Tas</span>
-            <kbd>I</kbd>
-          </button>
-          <button type="button" id="btn-upgrade-hud" class="icon-btn" aria-label="Buka Tempa dan Evolusi">
-            <span>Upgrade</span>
-            <kbd>Tab</kbd>
-          </button>
-          <button type="button" id="btn-settings-hud" class="icon-btn square" aria-label="Pengaturan Game">
-            <span>⚙</span>
-          </button>
-          <button type="button" id="btn-mute-hud" class="icon-btn square" aria-label="Toggle suara">
-            <span id="mute-icon">♪</span>
-          </button>
-          <button type="button" id="btn-pause-hud" class="icon-btn square" aria-label="Jeda game">
-            <span>❚❚</span>
-          </button>
+          <button type="button" id="btn-map-hud" class="icon-btn" aria-label="Buka World Map"><span>Map</span><kbd>M</kbd></button>
+          <button type="button" id="btn-quests-hud" class="icon-btn" aria-label="Buka Quest Log"><span>Quest</span><kbd>J</kbd></button>
+          <button type="button" id="btn-inv-hud" class="icon-btn" aria-label="Buka Inventori dan Build"><span>Build</span><kbd>I</kbd></button>
+          <button type="button" id="btn-upgrade-hud" class="icon-btn" aria-label="Buka Upgrade"><span>Tempa</span><kbd>Tab</kbd></button>
+          <button type="button" id="btn-settings-hud" class="icon-btn square" aria-label="Pengaturan"><span>⚙</span></button>
+          <button type="button" id="btn-mute-hud" class="icon-btn square" aria-label="Toggle suara (V)"><span id="mute-icon">♪</span></button>
+          <button type="button" id="btn-pause-hud" class="icon-btn square" aria-label="Jeda"><span>❚❚</span></button>
         </div>
 
         <div id="boss-bar-wrap" class="hidden">
@@ -97,93 +68,66 @@
             <span id="boss-name">GNARLROOT</span>
             <span id="boss-subtitle">Penjaga Akar</span>
           </div>
-          <div class="boss-bar">
-            <div id="boss-hp-fill" class="boss-hp-fill"></div>
-          </div>
+          <div class="boss-bar"><div id="boss-hp-fill" class="boss-hp-fill"></div></div>
           <div id="boss-hint" class="boss-hint hidden"></div>
         </div>
 
         <div id="toast-area"></div>
-
-        <!-- Bar Consumable Kiri Bawah -->
         <div class="consumable-bar" id="consumable-bar"></div>
 
-        <!-- Skill & Action Bar Bawah Tengah -->
         <div class="hud-bottom">
-          <div class="skill-slot" id="slot-attack">
-            <div class="skill-icon atk-icon">⚔</div>
-            <span class="skill-key">LMB</span>
-            <span class="skill-label" id="hud-weapon-name">Pisau</span>
-          </div>
-          <div class="skill-slot" id="slot-parry">
-            <div class="skill-cooldown" id="cd-parry"></div>
-            <div class="skill-icon gold">⛨</div>
-            <span class="skill-key">RMB/C</span>
-            <span class="skill-label">Parry</span>
-          </div>
-          <div class="skill-slot" id="slot-dash">
-            <div class="skill-cooldown" id="cd-dash"></div>
-            <div class="skill-icon">»</div>
-            <span class="skill-key">SHIFT</span>
-            <span class="skill-label">Dash</span>
-          </div>
-          <div class="skill-slot" id="slot-q">
-            <div class="skill-cooldown" id="cd-q"></div>
-            <div class="skill-icon cyan">☽</div>
-            <span class="skill-key">Q</span>
-            <span class="skill-label">Gelombang</span>
-          </div>
-          <div class="skill-slot" id="slot-e">
-            <div class="skill-cooldown" id="cd-e"></div>
-            <div class="skill-icon gold">✦</div>
-            <span class="skill-key">E</span>
-            <span class="skill-label">Suar</span>
-          </div>
-          <div class="skill-slot" id="slot-r">
-            <div class="skill-cooldown" id="cd-r"></div>
-            <div class="skill-icon emerald">◈</div>
-            <span class="skill-key">R</span>
-            <span class="skill-label">Perisai</span>
-          </div>
+          <div class="skill-slot"><div class="skill-icon atk-icon">⚔</div><span class="skill-key">LMB</span><span class="skill-label" id="hud-weapon-name">Pisau</span></div>
+          <div class="skill-slot"><div class="skill-cooldown" id="cd-parry"></div><div class="skill-icon gold">⛨</div><span class="skill-key">RMB/C</span><span class="skill-label">Parry</span></div>
+          <div class="skill-slot"><div class="skill-cooldown" id="cd-dash"></div><div class="skill-icon">»</div><span class="skill-key">SHIFT</span><span class="skill-label">Dash</span></div>
+          <div class="skill-slot"><div class="skill-cooldown" id="cd-q"></div><div class="skill-icon cyan">☽</div><span class="skill-key">Q</span><span class="skill-label" id="lbl-q">Skill Q</span></div>
+          <div class="skill-slot"><div class="skill-cooldown" id="cd-e"></div><div class="skill-icon gold">✦</div><span class="skill-key">E</span><span class="skill-label" id="lbl-e">Skill E</span></div>
+          <div class="skill-slot"><div class="skill-cooldown" id="cd-r"></div><div class="skill-icon emerald">◈</div><span class="skill-key">R</span><span class="skill-label" id="lbl-r">Skill R</span></div>
         </div>
 
-        <div id="interact-prompt" class="hidden">
-          <kbd>F</kbd> <span id="interact-text">Interaksi</span>
-        </div>
+        <div id="interact-prompt" class="hidden"><kbd>F</kbd> <span id="interact-text">Interaksi</span></div>
       </div>
 
-      <!-- Layar Judul -->
       <section id="title-screen" class="overlay-screen">
         <div class="title-content">
-          <div class="eyebrow">Hutan yang Tak Membiarkanmu Pulang · v2.0</div>
+          <div class="eyebrow">Action-RPG World · v3.0</div>
           <h1 class="game-title">KIKI FOREST</h1>
           <p class="title-synopsis">
-            Bantu <strong>Nathaniel</strong> bertahan dari kabut, hujan, dan monster elit di 3 wilayah hutan.
-            Kumpulkan loot ber-rarity dari <strong>Peti Terkunci, Terkutuk &amp; Mimic</strong>,
-            berdagang dengan <strong>Kaelen</strong>, kuasai <strong>Parry &amp; Combo</strong>,
-            dan patahkan kutukan <strong>Kiki</strong>.
+            Pilih kelas <strong>Fighter, Archer, Assassin, atau Mage</strong>. Susun build 6-slot &amp; kombo
+            <strong>3-of-a-Kind Synergy / Elemental Triad</strong>, jelajahi <strong>World Map &amp; 3 Dungeon</strong>,
+            dan selesaikan misi bersama <strong>Kaelen, Eryna, Sylas, &amp; Mora</strong>!
           </p>
           <div class="title-actions">
-            <button type="button" id="btn-start" class="btn primary">Mulai Petualangan</button>
+            <button type="button" id="btn-start" class="btn primary">Mulai &amp; Pilih Hero</button>
             <button type="button" id="btn-continue" class="btn secondary hidden">Lanjutkan Save</button>
             <button type="button" id="btn-title-settings" class="btn ghost">Pengaturan</button>
           </div>
           <div class="controls-strip">
-            <span><kbd>WASD</kbd> Gerak</span>
-            <span><kbd>LMB</kbd> Combo 3x</span>
-            <span><kbd>RMB/C</kbd> Parry</span>
-            <span><kbd>Shift</kbd> Dash</span>
+            <span><kbd>M</kbd> World Map</span>
+            <span><kbd>J</kbd> Quest</span>
+            <span><kbd>I</kbd> Build &amp; Tas</span>
+            <span><kbd>Tab</kbd> Tempa</span>
             <span><kbd>Q E R</kbd> Skill</span>
-            <span><kbd>1-5</kbd> Item</span>
-            <span><kbd>I</kbd> Tas</span>
-            <span><kbd>Tab</kbd> Upgrade</span>
-            <span><kbd>F</kbd> Interaksi</span>
+            <span><kbd>RMB/C</kbd> Parry</span>
+            <span><kbd>V</kbd> Mute</span>
           </div>
         </div>
       </section>
     </main>
 
     <!-- Native Modal Dialogs -->
+    <dialog id="hero-modal" aria-labelledby="hero-modal-title">
+      <div class="modal-card upgrade-card">
+        <div class="upgrade-header">
+          <div>
+            <div class="modal-eyebrow">HERO SHRINE</div>
+            <h1 id="hero-modal-title" class="dialog-heading">Pilih Kelas Hero Nathaniel</h1>
+          </div>
+          <button type="button" id="btn-hero-close" class="icon-btn square" aria-label="Tutup pilih hero">✕</button>
+        </div>
+        <div id="hero-select-grid" class="upgrade-body hero-grid"></div>
+      </div>
+    </dialog>
+
     <dialog id="dialog-modal" closedby="any" aria-labelledby="dialog-title">
       <div class="modal-card lore-card">
         <div id="dialog-tag" class="modal-eyebrow">PRASASTI KUNO</div>
@@ -200,31 +144,27 @@
       <div class="modal-card upgrade-card">
         <div class="upgrade-header">
           <div>
-            <div class="modal-eyebrow" id="upgrade-context-label">PERKEMAHAN NATHANIEL</div>
+            <div class="modal-eyebrow" id="upgrade-context-label">TEMPA &amp; SKILL</div>
             <h1 id="upgrade-title" class="dialog-heading">Tempa &amp; Evolusi</h1>
           </div>
           <div class="upgrade-currencies">
             <div class="currency-chip gold"><span class="gem-dot gold-dot"></span><span id="upg-gold">0</span></div>
             <div class="currency-chip shards"><span class="gem-dot shard-dot"></span><span id="upg-shards">0</span></div>
             <div class="currency-chip essence"><span class="gem-dot essence-dot"></span><span id="upg-essence">0</span></div>
-            <button type="button" id="btn-upgrade-close" class="icon-btn square" aria-label="Tutup panel upgrade">✕</button>
+            <button type="button" id="btn-upgrade-close" class="icon-btn square" aria-label="Tutup upgrade">✕</button>
           </div>
         </div>
-
         <div class="upgrade-stats-strip" id="upgrade-stats-strip"></div>
-
         <div class="upgrade-tabs" role="tablist">
           <button type="button" class="tab-btn active" data-tab="weapon" role="tab" aria-selected="true">Senjata</button>
           <button type="button" class="tab-btn" data-tab="armor" role="tab" aria-selected="false">Armor</button>
           <button type="button" class="tab-btn" data-tab="skills" role="tab" aria-selected="false">Skill</button>
         </div>
-
         <div id="upgrade-body" class="upgrade-body"></div>
-
         <div class="modal-footer spread">
           <button type="button" id="btn-heal-campfire" class="btn secondary hidden">Isi Darah, Minyak &amp; Ramuan</button>
           <button type="button" id="btn-next-level" class="btn gold hidden">Wilayah Berikutnya →</button>
-          <button type="button" id="btn-resume-play" class="btn primary">Kembali Bertualang</button>
+          <button type="button" id="btn-resume-play" class="btn primary">Kembali</button>
         </div>
       </div>
     </dialog>
@@ -233,22 +173,44 @@
       <div class="modal-card upgrade-card">
         <div class="upgrade-header">
           <div>
-            <div class="modal-eyebrow">PERLENGKAPAN &amp; TAS</div>
-            <h1 id="inventory-title" class="dialog-heading">Inventori Nathaniel</h1>
+            <div class="modal-eyebrow">6-SLOT EQUIPMENT · SYNERGY · PRESETS</div>
+            <h1 id="inventory-title" class="dialog-heading">Inventori &amp; Build</h1>
           </div>
           <div class="upgrade-currencies">
-            <div class="currency-chip gold"><span class="gem-dot gold-dot"></span><span id="inv-gold">0</span><small>Gold</small></div>
+            <div class="currency-chip gold"><span class="gem-dot gold-dot"></span><span id="inv-gold">0</span><small>g</small></div>
             <div class="currency-chip key">🗝 <span id="inv-keys">0</span></div>
             <button type="button" id="btn-inv-close" class="icon-btn square" aria-label="Tutup inventori">✕</button>
           </div>
         </div>
-
+        <div id="inv-presets-row" class="presets-row"></div>
+        <div id="inv-synergy-bar" class="synergy-bar"></div>
         <div id="inv-equipped-grid" class="equipped-grid"></div>
         <h2 class="section-subtitle">Isi Tas (<span id="inv-count">0</span> / 24)</h2>
         <div id="inv-bag-grid" class="upgrade-body"></div>
-
         <div class="modal-footer">
-          <button type="button" id="btn-inv-resume" class="btn primary">Kembali Bertualang</button>
+          <button type="button" id="btn-inv-open-hero" class="btn secondary">Ganti Hero</button>
+          <button type="button" id="btn-inv-resume" class="btn primary">Selesai</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="forge-modal" closedby="any" aria-labelledby="forge-title">
+      <div class="modal-card upgrade-card">
+        <div class="upgrade-header">
+          <div>
+            <div class="modal-eyebrow">ERYNA · PANDAI BESI ELEMEN</div>
+            <h1 id="forge-title" class="dialog-heading">Reforge Elemen Gear</h1>
+          </div>
+          <div class="upgrade-currencies">
+            <div class="currency-chip gold"><span class="gem-dot gold-dot"></span><span id="forge-gold">0</span><small>g</small></div>
+            <button type="button" id="btn-forge-close" class="icon-btn square" aria-label="Tutup reforge">✕</button>
+          </div>
+        </div>
+        <p class="muted" style="margin-bottom:10px">Ubah elemen item (40 Gold) untuk menyusun <strong>3-of-a-Kind Synergy</strong> (Fire / Frost / Volt / Nature / Shadow).</p>
+        <div id="forge-body" class="upgrade-body"></div>
+        <div class="modal-footer">
+          <button type="button" id="btn-forge-upgrade" class="btn secondary">Buka Tempa Tier</button>
+          <button type="button" id="btn-forge-resume" class="btn primary">Selesai</button>
         </div>
       </div>
     </dialog>
@@ -257,54 +219,86 @@
       <div class="modal-card upgrade-card">
         <div class="upgrade-header">
           <div>
-            <div class="modal-eyebrow">PEDAGANG PENGEMBARA</div>
+            <div class="modal-eyebrow">KAELEN · PEDAGANG</div>
             <h1 id="shop-title" class="dialog-heading">Toko Kaelen</h1>
           </div>
           <div class="upgrade-currencies">
-            <div class="currency-chip gold"><span class="gem-dot gold-dot"></span><span id="shop-gold">0</span><small>Gold</small></div>
+            <div class="currency-chip gold"><span class="gem-dot gold-dot"></span><span id="shop-gold">0</span><small>g</small></div>
             <button type="button" id="btn-shop-reroll" class="btn secondary small-btn">Reroll</button>
             <button type="button" id="btn-shop-close" class="icon-btn square" aria-label="Tutup toko">✕</button>
           </div>
         </div>
-
         <div class="upgrade-tabs" role="tablist">
           <button type="button" class="tab-btn active" data-shop-tab="buy" role="tab" aria-selected="true">Beli &amp; Berkah</button>
-          <button type="button" class="tab-btn" data-shop-tab="sell" role="tab" aria-selected="false">Jual Loot Tas</button>
+          <button type="button" class="tab-btn" data-shop-tab="sell" role="tab" aria-selected="false">Jual Loot</button>
         </div>
-
         <div id="shop-body" class="upgrade-body"></div>
-
         <div class="modal-footer">
-          <button type="button" id="btn-shop-resume" class="btn primary">Selesai Berdagang</button>
+          <button type="button" id="btn-shop-resume" class="btn primary">Selesai</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="map-modal" closedby="any" aria-labelledby="map-title">
+      <div class="modal-card upgrade-card map-card">
+        <div class="upgrade-header">
+          <div>
+            <div class="modal-eyebrow">WORLD MAP · FAST TRAVEL</div>
+            <h1 id="map-title" class="dialog-heading">Peta Dunia Kiki Forest</h1>
+          </div>
+          <button type="button" id="btn-map-close" class="icon-btn square" aria-label="Tutup peta">✕</button>
+        </div>
+        <div id="world-map-canvas" class="world-map-canvas"></div>
+        <div class="modal-footer">
+          <button type="button" id="btn-map-resume" class="btn primary">Tutup (M)</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="quests-modal" closedby="any" aria-labelledby="quests-title">
+      <div class="modal-card upgrade-card">
+        <div class="upgrade-header">
+          <div>
+            <div class="modal-eyebrow">JURNAL EKSPEDISI</div>
+            <h1 id="quests-title" class="dialog-heading">Misi Utama &amp; Side Quest</h1>
+          </div>
+          <button type="button" id="btn-quests-close" class="icon-btn square" aria-label="Tutup quest">✕</button>
+        </div>
+        <div id="quests-body" class="upgrade-body"></div>
+        <div class="modal-footer">
+          <button type="button" id="btn-quests-resume" class="btn primary">Tutup (J)</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="npc-modal" closedby="any" aria-labelledby="npc-title">
+      <div class="modal-card lore-card">
+        <div id="npc-tag" class="modal-eyebrow">NPC</div>
+        <h1 id="npc-title" class="dialog-heading">NPC</h1>
+        <p id="npc-greeting" class="dialog-body"></p>
+        <div id="npc-quests" class="upgrade-body"></div>
+        <div class="modal-footer">
+          <button type="button" id="btn-npc-close" class="btn primary">Tutup</button>
         </div>
       </div>
     </dialog>
 
     <dialog id="settings-modal" closedby="any" aria-labelledby="settings-title">
       <div class="modal-card small-card left-align">
-        <div class="modal-eyebrow">PREFERENSI PERMAINAN</div>
+        <div class="modal-eyebrow">PREFERENSI</div>
         <h1 id="settings-title" class="dialog-heading">Pengaturan</h1>
         <div class="settings-list">
           <label class="setting-row" for="sel-difficulty">
-            <span>Tingkat Kesulitan</span>
+            <span>Kesulitan</span>
             <select id="sel-difficulty">
               <option value="normal">Normal</option>
-              <option value="veteran">Veteran (+35% Gold &amp; Loot)</option>
-              <option value="nightmare">Nightmare (+85% Gold &amp; Legendary)</option>
+              <option value="veteran">Veteran (+35% Gold)</option>
+              <option value="nightmare">Nightmare (+85% Gold)</option>
             </select>
           </label>
-          <label class="setting-row" for="chk-oil">
-            <span>Sistem Minyak Lentera</span>
-            <input type="checkbox" id="chk-oil" checked />
-          </label>
-          <label class="setting-row" for="chk-weather">
-            <span>Hujan &amp; Kilat Atmosferik</span>
-            <input type="checkbox" id="chk-weather" checked />
-          </label>
-          <label class="setting-row" for="chk-shake">
-            <span>Kurangi Screen Shake</span>
-            <input type="checkbox" id="chk-shake" />
-          </label>
+          <label class="setting-row" for="chk-oil"><span>Minyak Lentera</span><input type="checkbox" id="chk-oil" checked /></label>
+          <label class="setting-row" for="chk-weather"><span>Hujan &amp; Kilat</span><input type="checkbox" id="chk-weather" checked /></label>
+          <label class="setting-row" for="chk-shake"><span>Kurangi Screen Shake</span><input type="checkbox" id="chk-shake" /></label>
         </div>
         <div class="modal-footer">
           <button type="button" id="btn-settings-close" class="btn primary">Simpan &amp; Tutup</button>
@@ -314,13 +308,13 @@
 
     <dialog id="pause-modal" aria-labelledby="pause-title">
       <div class="modal-card small-card">
-        <div class="modal-eyebrow">PERMAINAN DIJEDA</div>
+        <div class="modal-eyebrow">DIJEDA</div>
         <h1 id="pause-title" class="dialog-heading">Berhenti Sejenak</h1>
-        <p class="muted">Ambil napas dulu. Kabut Kiki Forest tidak bergerak selama permainan dijeda.</p>
         <div class="stack-actions">
           <button type="button" id="btn-pause-resume" class="btn primary" autofocus>Lanjutkan</button>
+          <button type="button" id="btn-pause-map" class="btn secondary">World Map (M)</button>
           <button type="button" id="btn-pause-settings" class="btn secondary">Pengaturan</button>
-          <button type="button" id="btn-pause-restart-level" class="btn secondary">Ulangi Level Ini</button>
+          <button type="button" id="btn-pause-restart-level" class="btn secondary">Ulangi Area</button>
           <button type="button" id="btn-pause-title" class="btn ghost">Layar Judul</button>
         </div>
       </div>
@@ -330,9 +324,9 @@
       <div class="modal-card small-card danger-card">
         <div class="modal-eyebrow danger-text">NATHANIEL TUMBANG</div>
         <h1 id="gameover-title" class="dialog-heading">Kabut Menelanmu</h1>
-        <p class="muted">Api unggun menarikmu kembali ke perkemahan. 10% Forest Shards tertinggal di kegelapan.</p>
+        <p class="muted">Api unggun menarikmu kembali. 10% Shards tertinggal.</p>
         <div class="stack-actions">
-          <button type="button" id="btn-respawn" class="btn primary" autofocus>Bangkit di Api Unggun</button>
+          <button type="button" id="btn-respawn" class="btn primary" autofocus>Bangkit di Perkemahan</button>
           <button type="button" id="btn-gameover-title" class="btn ghost">Layar Judul</button>
         </div>
       </div>
@@ -342,10 +336,7 @@
       <div class="modal-card lore-card victory-card">
         <div class="modal-eyebrow gold-text">KABUT TELAH TERBUKA</div>
         <h1 id="victory-title" class="dialog-heading">Selamat dari Kiki Forest</h1>
-        <p class="dialog-body">
-          Saat bentuk terkorupsi <strong>Kiki</strong> pecah menjadi kunang-kunang hangat, hutan membuka jalur menuju fajar.
-          Dengan perlengkapan di tangan dan lentera yang menyala, <strong>Nathaniel</strong> akhirnya melangkah pulang.
-        </p>
+        <p class="dialog-body">Kutukan Kiki akhirnya patah. Fajar menyinari jalan pulang Nathaniel!</p>
         <div id="victory-stats" class="victory-stats"></div>
         <div class="modal-footer spread">
           <button type="button" id="btn-victory-title" class="btn secondary">Layar Judul</button>

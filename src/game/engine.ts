@@ -21,15 +21,19 @@ import {
   PARRY_DURATION,
   RARITY_META,
   RUNE_META,
-  SKILL_CONFIGS,
   WEAPON_TIERS,
 } from './config';
+import { buildDungeonRoom, createDungeonBoss, DUNGEON_META } from './dungeons';
 import { applyStatusEffect, hasStatus, removeStatusEffect, tickStatusEffects } from './effects';
+import { applyElementStack, ELEMENT_META } from './elements';
 import { updateBossAI, updateEnemiesAI } from './enemies';
+import { HERO_CLASSES } from './heroes';
 import { generateLootItem, rollChestLoot, rollRarity } from './items';
 import { buildLevel, createBoss, spawnEnemy, TOTAL_LEVELS } from './levels';
+import { NPCS } from './npcs';
 import {
   addItemToInventory,
+  applyBuildPreset,
   buyNextArmorTier,
   buyNextWeaponTier,
   computeDerivedStats,
@@ -37,11 +41,14 @@ import {
   equipItem,
   forgeArmor,
   forgeWeapon,
+  reforgeItemElement,
+  saveBuildPreset,
   sellInventoryItem,
   unequipItem,
   upgradeSkill,
 } from './progression';
 import { interactRuneLantern, rotateMirrorPillar, stepOnSealPlate } from './puzzles';
+import { acceptQuest, claimQuestReward, trackQuestEvent } from './quests';
 import { GameRenderer } from './renderer';
 import { generateShopStock, getShopRerollCost } from './shop';
 import { clearSave, defaultSettings, loadGame, saveGame } from './storage';
@@ -50,23 +57,31 @@ import type {
   ConsumableId,
   DialogPayload,
   DifficultyMode,
+  DungeonId,
+  ElementKind,
   EnemyEntity,
   EquipmentSlot,
   FloatingText,
   GameMode,
   GameSettings,
+  HeroClassId,
   LevelDefinition,
+  NpcId,
   Particle,
   PickupOrb,
   PlayerProgression,
   PlayerState,
   Projectile,
+  QuestEventType,
   RunStats,
   ShopStockEntry,
   SkillId,
   TelegraphZone,
   UISnapshot,
+  WorldProgress,
+  WorldZoneId,
 } from './types';
+import { buildOutpostLevel, createInitialWorldProgress, discoverNode } from './world';
 
 export interface EngineCallbacks {
   onSnapshot: (snap: UISnapshot) => void;
@@ -83,9 +98,13 @@ export class GameEngine {
   private audio = new ForestAudio();
 
   private mode: GameMode = 'title';
+  private currentZone: WorldZoneId = 'outpost';
+  private activeDungeon: DungeonId | null = null;
+  private dungeonRoom = 1;
   private levelIndex = 0;
   private level: LevelDefinition;
   private progression: PlayerProgression;
+  private world: WorldProgress;
   private settings: GameSettings;
   private player: PlayerState;
   private enemies: EnemyEntity[] = [];
@@ -98,8 +117,8 @@ export class GameEngine {
   private shopStock: ShopStockEntry[] = [];
   private runStats: RunStats;
 
-  private camX = 800;
-  private camY = 1600;
+  private camX = 640;
+  private camY = 500;
   private shakeMag = 0;
   private hitstopTimer = 0;
   private time = 0;
@@ -115,6 +134,7 @@ export class GameEngine {
   private bossHintTimer = 0;
   private bossClearedThisLevel = false;
   private atCampfire = false;
+  private activeNpcId: NpcId | null = null;
 
   private keys = new Set<string>();
   private mouseScreenX = 640;
@@ -129,14 +149,14 @@ export class GameEngine {
     this.ctx = context;
     this.renderer = new GameRenderer(canvas, this.ctx);
 
-    this.progression = createInitialProgression();
+    this.progression = createInitialProgression('fighter');
+    this.world = createInitialWorldProgress();
     this.settings = defaultSettings();
     this.runStats = this.freshStats();
-    this.level = buildLevel(0);
+    this.level = buildOutpostLevel();
     this.player = this.createPlayerAt(this.level.spawn.x, this.level.spawn.y);
-    this.loadEntitiesForLevel();
     this.shopStock = generateShopStock(0, DIFFICULTY_META[this.settings.difficulty].rarityBonus);
-    this.camX = this.level.campfirePos.x + 40;
+    this.camX = this.level.campfirePos.x;
     this.camY = this.level.campfirePos.y - 20;
 
     this.bindEvents();
@@ -149,8 +169,10 @@ export class GameEngine {
       enemiesDefeated: 0,
       elitesDefeated: 0,
       bossesDefeated: 0,
+      dungeonsCleared: 0,
       chestsOpened: 0,
       parriesLanded: 0,
+      triadsTriggered: 0,
       damageDealt: 0,
       elapsedSeconds: 0,
       deaths: 0,
@@ -179,91 +201,180 @@ export class GameEngine {
     return loadGame() !== null;
   }
 
-  startNewGame(): void {
+  openHeroSelectForNewGame(): void {
+    this.audio.unlock();
+    this.mode = 'heroSelect';
+    this.emitSnapshot();
+  }
+
+  startNewGameWithHero(heroClass: HeroClassId): void {
     this.audio.unlock();
     clearSave();
-    this.progression = createInitialProgression();
+    this.progression = createInitialProgression(heroClass);
+    this.world = createInitialWorldProgress();
     this.runStats = this.freshStats();
-    this.loadLevel(0, false);
+    // Starter elemental relic so player can feel builds right away
+    const starterItem = generateLootItem(0, 'uncommon', 'relic', Math.random, HERO_CLASSES[heroClass].defaultElement);
+    addItemToInventory(this.progression, starterItem);
+    equipItem(this.progression, starterItem.id, 'relic1');
+    this.travelToZone('outpost', false);
+    this.saveProgress();
     this.mode = 'dialog';
     this.callbacks.onDialog({
-      tag: 'KIKI FOREST · v2.0',
-      title: this.level.introTitle,
+      tag: 'KIKI FOREST v3.0 · KIKI OUTPOST',
+      title: `Selamat Datang, ${HERO_CLASSES[heroClass].name}!`,
       body: this.level.introBody,
     });
     this.emitSnapshot();
+  }
+
+  selectHeroClass(heroClass: HeroClassId): void {
+    if (this.mode === 'heroSelect') {
+      this.startNewGameWithHero(heroClass);
+      return;
+    }
+    this.progression.heroClass = heroClass;
+    const stats = computeDerivedStats(this.progression, this.player.effects);
+    this.player.hp = Math.min(stats.maxHp, this.player.hp);
+    this.audio.play('upgrade');
+    this.saveProgress();
+    this.callbacks.onToast(`Hero berganti ke ${HERO_CLASSES[heroClass].name} (${HERO_CLASSES[heroClass].passiveName})!`, 'good');
+    this.setMode('playing');
   }
 
   continueGame(): void {
     this.audio.unlock();
     const save = loadGame();
     if (!save) {
-      this.startNewGame();
+      this.openHeroSelectForNewGame();
       return;
     }
     this.progression = save.progression;
+    this.world = save.world;
     this.runStats = save.stats;
     this.settings = save.settings;
-    this.loadLevel(clamp(save.levelIndex, 0, TOTAL_LEVELS - 1), false);
+    this.travelToZone(save.currentZone, false);
     this.mode = 'playing';
     this.callbacks.onToast('Progres berhasil dimuat.', 'good');
     this.emitSnapshot();
   }
 
-  restartCurrentLevel(): void {
-    this.audio.unlock();
-    this.loadLevel(this.levelIndex, false);
-    this.mode = 'playing';
-    this.callbacks.onToast('Level dimulai ulang dari Api Unggun.', 'normal');
+  travelToZone(zone: WorldZoneId, showIntro = true): void {
+    this.activeDungeon = null;
+    this.dungeonRoom = 1;
+    this.currentZone = zone;
+    discoverNode(this.world, zone);
+    this.bossClearedThisLevel = false;
+    this.bossHintText = '';
+    this.bossHintTimer = 0;
+    this.telegraphs = [];
+    this.projectiles = [];
+    this.pickups = [];
+    this.floatingTexts = [];
+    this.particles = [];
+
+    if (zone === 'outpost') {
+      this.level = buildOutpostLevel();
+      this.levelIndex = 0;
+      this.enemies = [];
+      this.boss = null;
+    } else {
+      const idx = zone === 'zone_2' ? 2 : zone === 'zone_1' ? 1 : 0;
+      this.levelIndex = idx;
+      this.level = buildLevel(idx);
+      this.enemies = this.level.enemySpawns.map((s, i) =>
+        spawnEnemy(s.kind, s.x, s.y, `z${idx}-e${i}`, s.elite, this.settings.difficulty)
+      );
+      this.boss = createBoss(this.level.bossKind, this.level.bossArenaCenter, this.settings.difficulty);
+    }
+
+    const stats = computeDerivedStats(this.progression, this.player?.effects ?? []);
+    this.player = this.createPlayerAt(this.level.spawn.x, this.level.spawn.y);
+    this.player.hp = stats.maxHp;
+    this.shopStock = generateShopStock(this.levelIndex, DIFFICULTY_META[this.settings.difficulty].rarityBonus);
+    this.camX = this.player.x;
+    this.camY = this.player.y;
+    this.seedAmbientFireflies();
+    this.saveProgress();
+
+    if (showIntro) {
+      this.mode = 'dialog';
+      this.callbacks.onDialog({
+        tag: zone === 'outpost' ? 'HUB AMAN' : `WILAYAH ${this.levelIndex + 1} · ${this.level.name.toUpperCase()}`,
+        title: this.level.introTitle,
+        body: this.level.introBody,
+      });
+    } else {
+      this.mode = 'playing';
+    }
     this.emitSnapshot();
+  }
+
+  enterDungeon(dungeonId: DungeonId, room = 1): void {
+    this.activeDungeon = dungeonId;
+    this.dungeonRoom = room;
+    discoverNode(this.world, dungeonId);
+    this.bossClearedThisLevel = false;
+    this.telegraphs = [];
+    this.projectiles = [];
+    this.pickups = [];
+    this.floatingTexts = [];
+    this.particles = [];
+
+    this.level = buildDungeonRoom(dungeonId, room);
+    this.levelIndex = DUNGEON_META[dungeonId].levelIndex;
+    this.enemies = this.level.enemySpawns.map((s, i) =>
+      spawnEnemy(s.kind, s.x, s.y, `dg-${dungeonId}-r${room}-e${i}`, s.elite, this.settings.difficulty)
+    );
+    const meta = DUNGEON_META[dungeonId];
+    this.boss =
+      room >= meta.totalRooms
+        ? createDungeonBoss(meta.bossKind, this.level.bossArenaCenter, this.settings.difficulty)
+        : null;
+
+    const prevHp = this.player?.hp ?? computeDerivedStats(this.progression).maxHp;
+    this.player = this.createPlayerAt(this.level.spawn.x, this.level.spawn.y);
+    this.player.hp = Math.max(Math.round(computeDerivedStats(this.progression).maxHp * 0.55), prevHp);
+    this.camX = this.player.x;
+    this.camY = this.player.y;
+    this.seedAmbientFireflies();
+    this.mode = 'playing';
+    this.callbacks.onToast(`${meta.name} — Ruang ${room}/${meta.totalRooms}`, 'warn');
+    this.emitSnapshot();
+  }
+
+  restartCurrentLevel(): void {
+    if (this.activeDungeon) this.enterDungeon(this.activeDungeon, 1);
+    else this.travelToZone(this.currentZone, false);
   }
 
   respawnAtCampfire(): void {
-    this.audio.unlock();
-    this.loadLevel(this.levelIndex, false);
-    this.mode = 'playing';
-    this.callbacks.onToast('Bangkit kembali di Api Unggun.', 'good');
-    this.emitSnapshot();
+    this.travelToZone(this.activeDungeon ? 'outpost' : this.currentZone, false);
+    this.callbacks.onToast('Bangkit kembali di Perkemahan.', 'good');
   }
 
   advanceToNextLevel(): void {
-    this.audio.unlock();
-    if (this.levelIndex + 1 >= TOTAL_LEVELS) return;
-    this.progression.consumables.potion = Math.max(
-      this.progression.consumables.potion,
-      this.progression.maxPotions
-    );
-    this.progression.potions = this.progression.consumables.potion;
-    this.loadLevel(this.levelIndex + 1, true);
-    this.saveProgress();
-    this.mode = 'dialog';
-    this.callbacks.onDialog({
-      tag: `WILAYAH ${this.levelIndex + 1} · ${this.level.name.toUpperCase()}`,
-      title: this.level.introTitle,
-      body: this.level.introBody,
-    });
-    this.emitSnapshot();
+    if (this.currentZone === 'zone_0') this.travelToZone('zone_1', true);
+    else if (this.currentZone === 'zone_1') this.travelToZone('zone_2', true);
   }
 
   setMode(mode: GameMode): void {
     if (this.mode !== mode) {
       this.keys.clear();
       this.mouseDown = false;
-      if (mode === 'playing') {
-        this.player.invulnTimer = Math.max(this.player.invulnTimer, 0.45);
-      }
+      if (mode === 'playing') this.player.invulnTimer = Math.max(this.player.invulnTimer, 0.45);
       this.mode = mode;
       this.emitSnapshot();
     }
   }
 
-  toggleOverlay(target: 'upgrade' | 'inventory' | 'shop' | 'settings', fromCampfire = false): void {
+  toggleOverlay(
+    target: 'upgrade' | 'inventory' | 'shop' | 'forge' | 'map' | 'quests' | 'npc' | 'settings' | 'heroSelect',
+    fromCampfire = false
+  ): void {
     this.audio.unlock();
     if (this.mode === target) {
       this.setMode('playing');
-      return;
-    }
-    if (this.mode !== 'playing' && !['upgrade', 'inventory', 'shop', 'settings'].includes(this.mode)) {
       return;
     }
     this.atCampfire = fromCampfire;
@@ -299,10 +410,7 @@ export class GameEngine {
     const stats = computeDerivedStats(this.progression, this.player.effects);
     this.player.hp = stats.maxHp;
     this.player.lanternOil = 100;
-    this.progression.consumables.potion = Math.max(
-      this.progression.consumables.potion,
-      this.progression.maxPotions
-    );
+    this.progression.consumables.potion = Math.max(this.progression.consumables.potion, this.progression.maxPotions);
     this.progression.potions = this.progression.consumables.potion;
     removeStatusEffect(this.player.effects, 'poison');
     removeStatusEffect(this.player.effects, 'bleed');
@@ -327,12 +435,43 @@ export class GameEngine {
     if (res.ok) {
       const newMax = computeDerivedStats(this.progression, this.player.effects).maxHp;
       if (newMax > oldMax) this.player.hp = Math.min(newMax, this.player.hp + (newMax - oldMax));
-      this.progression.potions = this.progression.consumables.potion;
       this.audio.play('upgrade');
       this.saveProgress();
       this.callbacks.onToast('Upgrade berhasil ditempa!', 'good');
     } else if (res.reason) {
       this.callbacks.onToast(res.reason, 'warn');
+    }
+    this.emitSnapshot();
+  }
+
+  reforgeElement(itemId: string, newElement: ElementKind): void {
+    const res = reforgeItemElement(this.progression, itemId, newElement, 40);
+    if (res.ok) {
+      this.audio.play('upgrade');
+      this.saveProgress();
+      this.callbacks.onToast(`Elemen diubah menjadi ${ELEMENT_META[newElement].name}!`, 'good');
+    } else if (res.reason) {
+      this.callbacks.onToast(res.reason, 'warn');
+    }
+    this.emitSnapshot();
+  }
+
+  savePreset(presetId: 0 | 1 | 2): void {
+    saveBuildPreset(this.progression, presetId);
+    this.audio.play('pickup');
+    this.saveProgress();
+    this.callbacks.onToast(`Build tersimpan ke Preset ${presetId + 1}!`, 'good');
+    this.emitSnapshot();
+  }
+
+  loadPreset(presetId: 0 | 1 | 2): void {
+    const res = applyBuildPreset(this.progression, presetId);
+    if (res.ok) {
+      const stats = computeDerivedStats(this.progression, this.player.effects);
+      this.player.hp = Math.min(stats.maxHp, this.player.hp);
+      this.audio.play('upgrade');
+      this.saveProgress();
+      this.callbacks.onToast(`Preset ${presetId + 1} diterapkan (${HERO_CLASSES[this.progression.heroClass].name})!`, 'good');
     }
     this.emitSnapshot();
   }
@@ -343,8 +482,6 @@ export class GameEngine {
       this.audio.play('upgrade');
       this.saveProgress();
       this.callbacks.onToast('Perlengkapan dipasang!', 'good');
-    } else if (res.reason) {
-      this.callbacks.onToast(res.reason, 'warn');
     }
     this.emitSnapshot();
   }
@@ -369,6 +506,40 @@ export class GameEngine {
     this.emitSnapshot();
   }
 
+  acceptQuestById(questId: string): void {
+    if (acceptQuest(this.world.quests, questId)) {
+      this.audio.play('runeLit');
+      this.saveProgress();
+      this.callbacks.onToast('Misi baru diterima! Cek Quest Log (J).', 'good');
+    }
+    this.emitSnapshot();
+  }
+
+  claimQuestById(questId: string): void {
+    const q = claimQuestReward(this.world.quests, questId);
+    if (!q) return;
+    this.progression.gold += q.rewardGold;
+    this.progression.shards += q.rewardShards;
+    if (q.rewardKeys) this.progression.keys += q.rewardKeys;
+    let extra = '';
+    if (q.rewardItemRarity) {
+      const rewardItem = generateLootItem(this.levelIndex, q.rewardItemRarity);
+      if (addItemToInventory(this.progression, rewardItem)) {
+        extra = ` & ${rewardItem.name} [${RARITY_META[rewardItem.rarity].label}]`;
+      }
+    }
+    this.audio.play('legendary');
+    this.saveProgress();
+    this.callbacks.onToast(`Hadiah diklaim: +${q.rewardGold}g, +${q.rewardShards} Shards${extra}!`, 'good');
+    this.emitSnapshot();
+  }
+
+  openNpcAction(npcId: NpcId): void {
+    if (npcId === 'kaelen') this.toggleOverlay('shop', false);
+    else if (npcId === 'eryna') this.toggleOverlay('forge', true);
+    else this.toggleOverlay('quests', false);
+  }
+
   buyShopEntry(entryId: string): void {
     const entry = this.shopStock.find((s) => s.id === entryId);
     if (!entry || entry.sold) return;
@@ -378,7 +549,7 @@ export class GameEngine {
     }
     if (entry.kind === 'item' && entry.item) {
       if (!addItemToInventory(this.progression, entry.item)) {
-        this.callbacks.onToast('Tas penuh! Jual beberapa item dulu.', 'warn');
+        this.callbacks.onToast('Tas penuh!', 'warn');
         return;
       }
       this.progression.gold -= entry.priceGold;
@@ -407,16 +578,12 @@ export class GameEngine {
   rerollShop(): void {
     const cost = getShopRerollCost(this.levelIndex);
     if (this.progression.gold < cost) {
-      this.callbacks.onToast(`Gold kurang! Butuh ${cost} Gold untuk reroll.`, 'warn');
+      this.callbacks.onToast(`Gold kurang! Butuh ${cost}g.`, 'warn');
       return;
     }
     this.progression.gold -= cost;
-    this.shopStock = generateShopStock(
-      this.levelIndex,
-      DIFFICULTY_META[this.settings.difficulty].rarityBonus
-    );
+    this.shopStock = generateShopStock(this.levelIndex, DIFFICULTY_META[this.settings.difficulty].rarityBonus);
     this.audio.play('buy');
-    this.callbacks.onToast('Stok Toko Kaelen diperbarui!', 'good');
     this.emitSnapshot();
   }
 
@@ -427,76 +594,46 @@ export class GameEngine {
       return;
     }
     const stats = computeDerivedStats(this.progression, this.player.effects);
-
     if (id === 'potion') {
       if (this.player.hp >= stats.maxHp) {
         this.callbacks.onToast('Darah sudah penuh.', 'normal');
         return;
       }
       this.player.hp = Math.min(stats.maxHp, this.player.hp + stats.potionHeal);
-      this.spawnBurst(this.player.x, this.player.y, '#ff7b7b', 14);
       this.spawnFloatingText(this.player.x, this.player.y - 26, `+${stats.potionHeal} HP`, '#ff9999', 1);
     } else if (id === 'elixir_atk') {
       applyStatusEffect(this.player.effects, 'might', 18, 1);
-      this.spawnBurst(this.player.x, this.player.y, '#ff9d47', 16);
       this.callbacks.onToast('Ramuan Murka aktif: +35% DMG & +15% Crit!', 'good');
     } else if (id === 'lantern_oil') {
       this.player.lanternOil = Math.min(100, this.player.lanternOil + 65);
-      this.spawnBurst(this.player.x, this.player.y, '#ffd97a', 14);
       this.callbacks.onToast('Minyak Lentera diisi ulang!', 'good');
     } else if (id === 'antidote') {
       removeStatusEffect(this.player.effects, 'poison');
       removeStatusEffect(this.player.effects, 'bleed');
       applyStatusEffect(this.player.effects, 'antidote', 14, 1);
-      this.spawnBurst(this.player.x, this.player.y, '#63e89a', 14);
-      this.callbacks.onToast('Kebal Racun aktif selama 14 detik!', 'good');
+      this.callbacks.onToast('Kebal Racun aktif!', 'good');
     } else if (id === 'smoke_bomb') {
       applyStatusEffect(this.player.effects, 'stealth', 4.2, 1);
-      this.spawnBurst(this.player.x, this.player.y, '#a8b8c8', 24);
       for (const e of this.enemies) {
         if (dist(this.player.x, this.player.y, e.x, e.y) < 185) {
           e.stunTimer = 2.0;
           applyStatusEffect(e.effects, 'stun', 2.0, 1);
         }
       }
-      this.callbacks.onToast('Bom Asap meledak! Kamu menghilang sejenak.', 'good');
+      this.callbacks.onToast('Bom Asap meledak!', 'good');
     }
-
     this.progression.consumables[id] = count - 1;
     this.progression.potions = this.progression.consumables.potion;
     this.audio.play('potion');
     this.emitSnapshot();
   }
 
-  private loadLevel(index: number, keepHpRatio: boolean): void {
-    const prevStats = computeDerivedStats(this.progression, this.player.effects);
-    const ratio = prevStats.maxHp > 0 ? this.player.hp / prevStats.maxHp : 1;
-
-    this.levelIndex = index;
-    this.level = buildLevel(index);
-    this.bossClearedThisLevel = false;
-    this.bossHintText = '';
-    this.bossHintTimer = 0;
-    this.telegraphs = [];
-    this.projectiles = [];
-    this.pickups = [];
-    this.floatingTexts = [];
-    this.particles = [];
-
-    this.player = this.createPlayerAt(this.level.spawn.x, this.level.spawn.y);
-    const stats = computeDerivedStats(this.progression, this.player.effects);
-    this.player.hp = keepHpRatio
-      ? Math.max(Math.round(stats.maxHp * 0.65), Math.round(stats.maxHp * ratio))
-      : stats.maxHp;
-
-    this.loadEntitiesForLevel();
-    this.shopStock = generateShopStock(
-      index,
-      DIFFICULTY_META[this.settings.difficulty].rarityBonus
-    );
-    this.camX = this.player.x;
-    this.camY = this.player.y;
-    this.seedAmbientFireflies();
+  private emitQuestEvent(type: QuestEventType): void {
+    const ready = trackQuestEvent(this.world.quests, type, 1);
+    for (const q of ready) {
+      this.audio.play('legendary');
+      this.callbacks.onToast(`Misi selesai: "${q.title}"! Klaim di Quest Log (J).`, 'good');
+    }
   }
 
   private createPlayerAt(x: number, y: number): PlayerState {
@@ -517,6 +654,7 @@ export class GameEngine {
       attackSwingTimer: 0,
       attackSwingAngle: -Math.PI / 2,
       comboStep: 0,
+      hitCount: 0,
       comboResetTimer: 0,
       parryTimer: 0,
       parryCooldownTimer: 0,
@@ -534,18 +672,12 @@ export class GameEngine {
     };
   }
 
-  private loadEntitiesForLevel(): void {
-    this.enemies = this.level.enemySpawns.map((s, idx) =>
-      spawnEnemy(s.kind, s.x, s.y, `lv${this.levelIndex}-e${idx}`, s.elite, this.settings.difficulty)
-    );
-    this.boss = createBoss(this.level.bossKind, this.level.bossArenaCenter, this.settings.difficulty);
-  }
-
   private saveProgress(): void {
     saveGame({
-      version: 2,
-      levelIndex: this.levelIndex,
+      version: 3,
+      currentZone: this.currentZone,
       progression: this.progression,
+      world: this.world,
       stats: this.runStats,
       settings: this.settings,
       savedAt: new Date().toISOString(),
@@ -562,7 +694,7 @@ export class GameEngine {
       }
       this.audio.unlock();
 
-      if (code === 'KeyM') {
+      if (code === 'KeyV') {
         this.toggleMute();
         return;
       }
@@ -572,89 +704,49 @@ export class GameEngine {
         return;
       }
 
-      if (this.mode === 'paused') return;
-      if (['upgrade', 'inventory', 'shop', 'settings'].includes(this.mode)) {
+      if (this.mode === 'paused' || this.mode === 'heroSelect') return;
+
+      if (['upgrade', 'inventory', 'shop', 'forge', 'map', 'quests', 'npc', 'settings'].includes(this.mode)) {
         if (code === 'Tab' && this.mode === 'upgrade') this.setMode('playing');
         if (code === 'KeyI' && this.mode === 'inventory') this.setMode('playing');
+        if (code === 'KeyM' && this.mode === 'map') this.setMode('playing');
+        if (code === 'KeyJ' && this.mode === 'quests') this.setMode('playing');
         return;
       }
 
       if (this.mode !== 'playing') return;
 
-      if (code === 'Escape') {
-        this.setMode('paused');
-        return;
-      }
+      if (code === 'Escape') { this.setMode('paused'); return; }
       if (code === 'Tab' || code === 'KeyB') {
-        const nearCamp = dist(this.player.x, this.player.y, this.level.campfirePos.x, this.level.campfirePos.y) < 98;
-        this.toggleOverlay('upgrade', nearCamp);
+        const nearCamp = dist(this.player.x, this.player.y, this.level.campfirePos.x, this.level.campfirePos.y) < 110;
+        this.toggleOverlay('upgrade', nearCamp || Boolean(this.level.isHub));
         return;
       }
-      if (code === 'KeyI') {
-        this.toggleOverlay('inventory', false);
-        return;
-      }
-      if (code === 'ShiftLeft' || code === 'ShiftRight') {
-        this.triggerDash();
-        return;
-      }
-      if (code === 'KeyC') {
-        this.triggerParry();
-        return;
-      }
-      if (code === 'KeyQ') {
-        this.castSlashWave();
-        return;
-      }
-      if (code === 'KeyE') {
-        this.castLanternFlare();
-        return;
-      }
-      if (code === 'KeyR') {
-        this.castIronWard();
-        return;
-      }
-      if (code === 'KeyH' || code === 'Digit1') {
-        this.useConsumable('potion');
-        return;
-      }
-      if (code === 'Digit2') {
-        this.useConsumable('elixir_atk');
-        return;
-      }
-      if (code === 'Digit3') {
-        this.useConsumable('lantern_oil');
-        return;
-      }
-      if (code === 'Digit4') {
-        this.useConsumable('antidote');
-        return;
-      }
-      if (code === 'Digit5') {
-        this.useConsumable('smoke_bomb');
-        return;
-      }
-      if (code === 'KeyF' && this.currentInteractAction) {
-        this.currentInteractAction();
-        return;
-      }
-      if (code === 'Space') {
-        this.performAttack();
-      }
+      if (code === 'KeyI') { this.toggleOverlay('inventory'); return; }
+      if (code === 'KeyM') { this.toggleOverlay('map'); return; }
+      if (code === 'KeyJ') { this.toggleOverlay('quests'); return; }
+      if (code === 'ShiftLeft' || code === 'ShiftRight') { this.triggerDash(); return; }
+      if (code === 'KeyC') { this.triggerParry(); return; }
+      if (code === 'KeyQ') { this.castHeroSkill('q'); return; }
+      if (code === 'KeyE') { this.castHeroSkill('e'); return; }
+      if (code === 'KeyR') { this.castHeroSkill('r'); return; }
+      if (code === 'KeyH' || code === 'Digit1') { this.useConsumable('potion'); return; }
+      if (code === 'Digit2') { this.useConsumable('elixir_atk'); return; }
+      if (code === 'Digit3') { this.useConsumable('lantern_oil'); return; }
+      if (code === 'Digit4') { this.useConsumable('antidote'); return; }
+      if (code === 'Digit5') { this.useConsumable('smoke_bomb'); return; }
+      if (code === 'KeyF' && this.currentInteractAction) { this.currentInteractAction(); return; }
+      if (code === 'Space') { this.performAttack(); }
 
       this.keys.add(code);
     });
 
-    window.addEventListener('keyup', (e) => {
-      this.keys.delete(e.code);
-    });
-
+    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     this.canvas.addEventListener('mousemove', (e) => {
       const rect = this.canvas.getBoundingClientRect();
       this.mouseScreenX = e.clientX - rect.left;
       this.mouseScreenY = e.clientY - rect.top;
     });
-
     this.canvas.addEventListener('mousedown', (e) => {
       this.audio.unlock();
       if (this.mode !== 'playing') return;
@@ -665,15 +757,9 @@ export class GameEngine {
         this.triggerParry();
       }
     });
-
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-    window.addEventListener('mouseup', () => {
-      this.mouseDown = false;
-    });
-    window.addEventListener('blur', () => {
-      this.keys.clear();
-      this.mouseDown = false;
-    });
+    window.addEventListener('mouseup', () => { this.mouseDown = false; });
+    window.addEventListener('blur', () => { this.keys.clear(); this.mouseDown = false; });
   }
 
   private handleResize(): void {
@@ -687,21 +773,20 @@ export class GameEngine {
     this.updateParticles(dt);
     if (this.particles.length < 52 && Math.random() < 0.35) this.spawnFirefly();
 
-    // Occasional gentle lightning flash during rain
-    if (this.settings.weatherEnabled) {
+    if (this.settings.weatherEnabled && !this.level.isHub && !this.level.isDungeon) {
       this.lightningTimer -= dt;
       if (this.lightningTimer <= 0) {
         this.lightningTimer = 14 + Math.random() * 14;
-        this.lightningFlash = 0.8;
+        this.lightningFlash = 0.78;
       }
       if (this.lightningFlash > 0) this.lightningFlash = Math.max(0, this.lightningFlash - dt * 2.2);
     } else {
       this.lightningFlash = 0;
     }
 
-    if (this.mode === 'title') {
-      this.camX = this.level.campfirePos.x + Math.sin(this.time * 0.25) * 90 + 40;
-      this.camY = this.level.campfirePos.y - 40 + Math.cos(this.time * 0.18) * 55;
+    if (this.mode === 'title' || this.mode === 'heroSelect') {
+      this.camX = this.level.campfirePos.x + Math.sin(this.time * 0.25) * 65;
+      this.camY = this.level.campfirePos.y - 30 + Math.cos(this.time * 0.18) * 35;
       return;
     }
     if (this.mode !== 'playing') return;
@@ -728,14 +813,14 @@ export class GameEngine {
     this.updateInteractables(dt);
     this.updateSealPlates();
 
-    if (this.boss && !this.boss.defeated && this.boss.state === 'dormant' && this.level.gateOpen) {
+    if (!this.level.isHub && !this.level.isDungeon && this.boss && !this.boss.defeated && this.boss.state === 'dormant' && this.level.gateOpen) {
       if (this.player.y < this.level.gateY - 55) {
         this.boss.state = 'chase';
         this.audio.play('bossRoar');
         this.triggerShake(10);
         this.callbacks.onToast(`${this.boss.name} terbangun!`, 'warn');
         if (this.boss.kind === 'vespera') {
-          this.bossHintText = 'Nyalakan Lentera Arena (F) atau skill Suar (E) bila Vespera menghilang.';
+          this.bossHintText = 'Nyalakan Lentera Arena (F) atau skill E bila Vespera menghilang.';
           this.bossHintTimer = 5;
         }
       }
@@ -790,35 +875,27 @@ export class GameEngine {
   }
 
   private triggerShake(mag: number): void {
-    const scale = this.settings.reducedShake ? 0.25 : 1;
-    this.shakeMag = Math.max(this.shakeMag, mag * scale);
+    this.shakeMag = Math.max(this.shakeMag, mag * (this.settings.reducedShake ? 0.25 : 1));
   }
 
   private updateStatusEffects(dt: number, stats: ReturnType<typeof computeDerivedStats>): void {
     tickStatusEffects(this.player.effects, dt, (kind, amount) => {
       if (kind === 'regen') {
         this.player.hp = Math.min(stats.maxHp, this.player.hp + amount);
-        this.spawnFloatingText(this.player.x, this.player.y - 26, `+${amount}`, '#67e89c', 0.85);
       } else if (kind === 'poison' && !hasStatus(this.player.effects, 'antidote')) {
-        const d = Math.max(2, Math.round(amount * (1 - stats.poisonResist)));
-        this.damagePlayer(d, stats, true, undefined, undefined, '#82f58c');
+        this.damagePlayer(Math.max(2, Math.round(amount * (1 - stats.poisonResist))), stats, true, undefined, undefined, '#82f58c');
       } else if (kind === 'bleed') {
         this.damagePlayer(Math.round(amount), stats, true, undefined, undefined, '#ff6464');
       }
     });
-
     for (const e of [...this.enemies]) {
       tickStatusEffects(e.effects, dt, (kind, amount) => {
-        if (kind === 'burn' || kind === 'bleed') {
-          this.damageEnemy(e, amount, false, 0, 0, true);
-        }
+        if (kind === 'burn' || kind === 'bleed') this.damageEnemy(e, amount, false, 0, 0, true);
       });
     }
     if (this.boss && !this.boss.defeated) {
       tickStatusEffects(this.boss.effects, dt, (kind, amount) => {
-        if (kind === 'burn' || kind === 'bleed') {
-          this.damageBoss(this.boss!, amount, false);
-        }
+        if (kind === 'burn' || kind === 'bleed') this.damageBoss(this.boss!, amount, false);
       });
     }
   }
@@ -842,12 +919,11 @@ export class GameEngine {
     if (p.skillCooldowns.lanternFlare > 0) p.skillCooldowns.lanternFlare -= dt;
     if (p.skillCooldowns.ironWard > 0) p.skillCooldowns.ironWard -= dt;
 
-    p.stamina = Math.min(p.maxStamina, p.stamina + 26 * dt);
+    p.stamina = Math.min(p.maxStamina, p.stamina + (this.progression.heroClass === 'mage' ? 32 : 26) * dt);
 
-    // Lantern Oil drain (pauses near campfire!)
-    const nearCamp = dist(p.x, p.y, this.level.campfirePos.x, this.level.campfirePos.y) < 110;
+    const nearCamp = this.level.isHub || dist(p.x, p.y, this.level.campfirePos.x, this.level.campfirePos.y) < 110;
     if (nearCamp) {
-      p.lanternOil = Math.min(100, p.lanternOil + 22 * dt);
+      p.lanternOil = Math.min(100, p.lanternOil + 25 * dt);
     } else if (this.settings.lanternOilEnabled) {
       p.lanternOil = Math.max(0, p.lanternOil - LANTERN_OIL_DRAIN_PER_SEC * stats.oilDrainMultiplier * dt);
     }
@@ -889,25 +965,24 @@ export class GameEngine {
     if (this.mouseDown && p.attackTimer <= 0) this.performAttack();
   }
 
-  private constrainEntityToWorld(
-    entity: { x: number; y: number; radius: number },
-    isPlayer: boolean
-  ): void {
+  private constrainEntityToWorld(entity: { x: number; y: number; radius: number }, isPlayer: boolean): void {
     entity.x = clamp(entity.x, 58 + entity.radius, this.level.width - 58 - entity.radius);
     entity.y = clamp(entity.y, 58 + entity.radius, this.level.height - 58 - entity.radius);
 
-    const gateBlocked =
-      !this.level.gateOpen ||
-      (isPlayer && this.boss && !this.boss.defeated && this.boss.state !== 'dormant');
-    if (gateBlocked) {
-      const resolved = resolveCircleRect(entity.x, entity.y, entity.radius, {
-        x: 0,
-        y: this.level.gateY - 18,
-        w: this.level.width,
-        h: 36,
-      });
-      entity.x = resolved.x;
-      entity.y = resolved.y;
+    if (!this.level.isHub && !this.level.isDungeon) {
+      const gateBlocked =
+        !this.level.gateOpen ||
+        (isPlayer && this.boss && !this.boss.defeated && this.boss.state !== 'dormant');
+      if (gateBlocked) {
+        const resolved = resolveCircleRect(entity.x, entity.y, entity.radius, {
+          x: 0,
+          y: this.level.gateY - 18,
+          w: this.level.width,
+          h: 36,
+        });
+        entity.x = resolved.x;
+        entity.y = resolved.y;
+      }
     }
 
     for (const t of this.level.trees) {
@@ -925,13 +1000,12 @@ export class GameEngine {
       e.x += e.vx * dt;
       e.y += e.vy * dt;
       this.constrainEntityToWorld(e, false);
-
       if (circleIntersectsCircle(p.x, p.y, p.radius, e.x, e.y, e.radius)) {
         const pushed = resolveCircleCircle(p.x, p.y, p.radius, e.x, e.y, e.radius);
         p.x = pushed.x;
         p.y = pushed.y;
         if (e.state !== 'stunned') {
-          const hit = this.damagePlayer(e.damage, stats, false, e, undefined);
+          const hit = this.damagePlayer(e.damage, stats, false, e);
           if (hit && e.elite === 'venomous' && !hasStatus(p.effects, 'antidote')) {
             applyStatusEffect(p.effects, 'poison', 4.5, 5);
           }
@@ -972,8 +1046,7 @@ export class GameEngine {
       this.poisonTick += dt;
       if (this.poisonTick >= 0.75) {
         this.poisonTick = 0;
-        const dmg = Math.max(2, Math.round(9 * (1 - stats.poisonResist)));
-        this.damagePlayer(dmg, stats, true, undefined, undefined, '#82f58c');
+        this.damagePlayer(Math.max(2, Math.round(9 * (1 - stats.poisonResist))), stats, true, undefined, undefined, '#82f58c');
         applyStatusEffect(p.effects, 'poison', 2.8, 4);
       }
     } else {
@@ -985,23 +1058,59 @@ export class GameEngine {
     const p = this.player;
     this.currentInteractAction = null;
     this.currentInteractLabel = null;
-    let bestDist = 84;
+    let bestDist = 88;
 
     for (const it of this.level.interactables) {
       if (it.kind === 'arena_lantern' && it.active && it.timer !== undefined) {
         it.timer -= dt;
         if (it.timer <= 0) it.active = false;
       }
+      if ((it.kind === 'chest' || it.kind === 'herb') && it.opened) continue;
+
       const d = dist(p.x, p.y, it.x, it.y);
-      if (d < bestDist && !(it.kind === 'chest' && it.opened)) {
+      if (d < bestDist) {
         bestDist = d;
         this.currentInteractLabel = it.label;
         this.currentInteractAction = () => {
           if (it.kind === 'campfire') {
-            this.saveProgress();
+            this.healAtCampfire();
             this.toggleOverlay('upgrade', true);
           } else if (it.kind === 'merchant') {
             this.toggleOverlay('shop', false);
+          } else if (it.kind === 'npc' && it.npcId) {
+            this.activeNpcId = it.npcId;
+            if (it.npcId === 'kaelen') this.toggleOverlay('shop', false);
+            else if (it.npcId === 'eryna') this.toggleOverlay('forge', true);
+            else this.toggleOverlay('npc', false);
+          } else if (it.kind === 'hero_shrine') {
+            this.mode = 'heroSelect';
+            this.emitSnapshot();
+          } else if (it.kind === 'dungeon_portal' && it.dungeonId) {
+            this.enterDungeon(it.dungeonId, 1);
+          } else if (it.kind === 'exit_portal' && it.dungeonId) {
+            const roomCleared = this.enemies.length === 0 && (!this.boss || this.boss.defeated);
+            if (!roomCleared) {
+              this.callbacks.onToast('Kalahkan semua monster di ruangan ini dulu!', 'warn');
+              return;
+            }
+            const meta = DUNGEON_META[it.dungeonId];
+            if (this.dungeonRoom < meta.totalRooms) {
+              this.enterDungeon(it.dungeonId, this.dungeonRoom + 1);
+            } else {
+              if (!this.world.clearedDungeons.includes(it.dungeonId)) {
+                this.world.clearedDungeons.push(it.dungeonId);
+              }
+              this.runStats.dungeonsCleared += 1;
+              this.emitQuestEvent('clear_dungeon');
+              this.travelToZone('outpost', false);
+              this.callbacks.onToast(`Dungeon ${meta.name} selesai! Kembali ke Outpost.`, 'good');
+            }
+          } else if (it.kind === 'herb') {
+            it.opened = true;
+            this.audio.play('pickup');
+            this.spawnBurst(it.x, it.y, '#c485ff', 14);
+            this.emitQuestEvent('collect_herb');
+            this.callbacks.onToast('Moonpetal berhasil dipetik!', 'good');
           } else if (it.kind === 'monolith') {
             this.mode = 'dialog';
             this.callbacks.onDialog({
@@ -1025,7 +1134,6 @@ export class GameEngine {
               this.bossHintText = 'Wujud Vespera tersingkap! Serang sekarang!';
               this.bossHintTimer = 4;
             }
-            this.callbacks.onToast('Lentera arena menyala!', 'good');
           }
         };
       }
@@ -1049,7 +1157,7 @@ export class GameEngine {
             } else if (res.status === 'wrong') {
               this.audio.play('puzzleWrong');
               this.triggerShake(7);
-              this.callbacks.onToast('Urutan salah! Lentera padam — baca kembali prasasti.', 'warn');
+              this.callbacks.onToast('Urutan salah! Lentera padam.', 'warn');
               if (this.enemies.length < 15) {
                 this.enemies.push(spawnEnemy('mossStalker', n.x + 80, n.y + 40, nextUid('ambush'), undefined, this.settings.difficulty));
               }
@@ -1068,7 +1176,6 @@ export class GameEngine {
           this.currentInteractAction = () => {
             const res = rotateMirrorPillar(this.level.puzzle, m.id);
             this.audio.play('runeLit');
-            this.spawnBurst(m.x, m.y, '#8ef0ea', 8);
             if (res.status === 'solved') this.openGate();
           };
         }
@@ -1080,48 +1187,37 @@ export class GameEngine {
     const variant = it.chestVariant ?? 'normal';
     if (variant === 'locked') {
       if (this.progression.keys <= 0) {
-        this.callbacks.onToast('Butuh 1 Kunci Berkarat! Beli di Toko Kaelen atau kalahkan Monster Elit.', 'warn');
+        this.callbacks.onToast('Butuh 1 Kunci Berkarat!', 'warn');
         return;
       }
       this.progression.keys -= 1;
     }
 
     it.opened = true;
-    const roll = rollChestLoot(
-      variant,
-      this.levelIndex,
-      DIFFICULTY_META[this.settings.difficulty].rarityBonus
-    );
-
+    const roll = rollChestLoot(variant, this.levelIndex, DIFFICULTY_META[this.settings.difficulty].rarityBonus);
     if (roll.triggerMimic) {
       this.audio.play('mimic');
       this.triggerShake(10);
       this.enemies.push(spawnEnemy('mimic', it.x, it.y, nextUid('mimic'), 'frenzied', this.settings.difficulty));
-      this.callbacks.onToast('JEBAKAN! Itu MIMIC yang menyamar jadi peti!', 'warn');
+      this.callbacks.onToast('JEBAKAN! Itu MIMIC!', 'warn');
       this.emitSnapshot();
       return;
     }
 
     this.runStats.chestsOpened += 1;
+    this.emitQuestEvent('open_chest');
+    if (variant === 'cursed') this.emitQuestEvent('open_cursed');
+
     this.progression.gold += roll.gold;
     this.progression.shards += roll.shards;
     this.progression.keys += roll.keys;
-
-    const gainedParts: string[] = [];
-    if (roll.gold > 0) gainedParts.push(`+${roll.gold} Gold`);
-    if (roll.shards > 0) gainedParts.push(`+${roll.shards} Shards`);
-    if (roll.keys > 0) gainedParts.push(`+${roll.keys} Kunci`);
-
     for (const [cid, qty] of Object.entries(roll.consumables) as [ConsumableId, number][]) {
       this.progression.consumables[cid] = (this.progression.consumables[cid] ?? 0) + qty;
-      gainedParts.push(`+${qty} ${CONSUMABLE_META[cid].name}`);
     }
     this.progression.potions = this.progression.consumables.potion;
 
     for (const item of roll.items) {
-      if (addItemToInventory(this.progression, item)) {
-        gainedParts.push(`${item.name} [${RARITY_META[item.rarity].label}]`);
-      } else {
+      if (!addItemToInventory(this.progression, item)) {
         this.pickups.push({
           id: nextUid('loot'),
           x: it.x + (Math.random() - 0.5) * 40,
@@ -1140,43 +1236,26 @@ export class GameEngine {
     const rColor = RARITY_META[roll.rarity].color;
     this.audio.play(roll.rarity === 'legendary' || roll.rarity === 'epic' ? 'legendary' : 'chestOpen');
     this.spawnBurst(it.x, it.y, rColor, 26);
-    this.spawnFloatingText(
-      it.x,
-      it.y - 24,
-      `${RARITY_META[roll.rarity].label.toUpperCase()}!`,
-      rColor,
-      1.2
-    );
-    this.callbacks.onToast(`Peti (${RARITY_META[roll.rarity].label}): ${gainedParts.join(', ')}`, 'good');
+    this.spawnFloatingText(it.x, it.y - 24, `${RARITY_META[roll.rarity].label.toUpperCase()}!`, rColor, 1.2);
+    this.callbacks.onToast(`Peti (${RARITY_META[roll.rarity].label}): +${roll.gold}g, +${roll.shards} Shards${roll.items.length ? `, ${roll.items[0].name}` : ''}`, 'good');
 
     if (roll.triggerAmbush) {
       this.audio.play('bossRoar');
       this.triggerShake(9);
-      this.callbacks.onToast('Kutukan peti membangunkan monster penyergap!', 'warn');
       for (let i = 0; i < 3; i++) {
         const a = (i / 3) * Math.PI * 2;
         const kind = this.levelIndex === 2 ? 'shadowHusk' : this.levelIndex === 1 ? 'mireLeaper' : 'mossStalker';
         this.enemies.push(
-          spawnEnemy(
-            kind,
-            clamp(it.x + Math.cos(a) * 95, 90, this.level.width - 90),
-            clamp(it.y + Math.sin(a) * 95, this.level.gateY + 60, this.level.height - 90),
-            nextUid('curse'),
-            i === 0 ? 'frenzied' : undefined,
-            this.settings.difficulty
-          )
+          spawnEnemy(kind, clamp(it.x + Math.cos(a) * 90, 90, this.level.width - 90), clamp(it.y + Math.sin(a) * 90, 120, this.level.height - 90), nextUid('curse'), i === 0 ? 'frenzied' : undefined, this.settings.difficulty)
         );
       }
     }
-
     this.saveProgress();
     this.emitSnapshot();
   }
 
   private updateSealPlates(): void {
-    if (this.level.puzzle.type !== 'element_plates' || !this.level.puzzle.plates || this.level.puzzle.solved) {
-      return;
-    }
+    if (this.level.puzzle.type !== 'element_plates' || !this.level.puzzle.plates || this.level.puzzle.solved) return;
     for (const pl of this.level.puzzle.plates) {
       if (pl.pressed) continue;
       if (dist(this.player.x, this.player.y, pl.x, pl.y) < pl.radius - 6) {
@@ -1186,12 +1265,11 @@ export class GameEngine {
           this.spawnBurst(pl.x, pl.y, pl.color, 18);
           this.callbacks.onToast(`Segel ${RUNE_META[pl.symbol].name} aktif!`, 'good');
         } else if (res.status === 'solved') {
-          this.spawnBurst(pl.x, pl.y, pl.color, 26);
           this.openGate();
         } else if (res.status === 'wrong') {
           this.audio.play('puzzleWrong');
           this.triggerShake(7);
-          this.callbacks.onToast('Urutan segel salah! Pelat mereset — periksa prasasti.', 'warn');
+          this.callbacks.onToast('Urutan segel salah! Pelat mereset.', 'warn');
         }
       }
     }
@@ -1209,60 +1287,220 @@ export class GameEngine {
   private performAttack(): void {
     const p = this.player;
     if (p.attackTimer > 0) return;
+    const hero = HERO_CLASSES[this.progression.heroClass];
     const stats = computeDerivedStats(this.progression, p.effects);
     const isFinisher = p.comboStep === 2;
     p.attackTimer = stats.attackCooldown * (isFinisher ? 1.12 : 1);
-    p.attackSwingTimer = 0.16;
-    p.attackSwingAngle = p.angle;
     p.comboResetTimer = 0.85;
+    p.hitCount += 1;
     removeStatusEffect(p.effects, 'stealth');
     this.audio.play('swing');
 
+    const el = stats.primaryElement;
+    const elMeta = ELEMENT_META[el];
     const mult = isFinisher ? 1.42 : p.comboStep === 1 ? 1.12 : 1;
-    const range = stats.range * (isFinisher ? 1.14 : 1);
-    const weaponColor = isFinisher ? '#ffd257' : WEAPON_TIERS[this.progression.weaponTier].color;
 
-    for (let i = 0; i < 4; i++) {
-      const a = p.angle + (i - 1.5) * 0.35;
-      this.particles.push({
-        x: p.x + Math.cos(a) * range * 0.72,
-        y: p.y + Math.sin(a) * range * 0.72,
-        vx: Math.cos(a) * 60,
-        vy: Math.sin(a) * 60,
-        size: isFinisher ? 4 : 3,
-        life: 0.18,
-        maxLife: 0.18,
-        color: weaponColor,
-        alpha: 0.9,
-        glow: true,
+    // Ranged Hero Classes (Archer / Mage)
+    if (hero.attackType === 'arrow' || hero.attackType === 'orb') {
+      const speed = hero.attackType === 'arrow' ? 620 : 410;
+      this.projectiles.push({
+        id: nextUid('hproj'),
+        x: p.x + Math.cos(p.angle) * 20,
+        y: p.y + Math.sin(p.angle) * 20,
+        vx: Math.cos(p.angle) * speed,
+        vy: Math.sin(p.angle) * speed,
+        radius: hero.attackType === 'arrow' ? 7 : 10,
+        damage: Math.round(stats.damage * mult),
+        life: 0.95,
+        color: elMeta.color,
+        owner: 'player',
+        element: el,
+        homing: hero.attackType === 'orb',
+        hitIds: [],
       });
-    }
-
-    for (const e of [...this.enemies]) {
-      if (isPointInSlashArc(p.x, p.y, p.angle, range, stats.arc, e.x, e.y, e.radius)) {
-        const vulnMult = hasStatus(e.effects, 'vulnerable') ? 1.32 : 1;
-        const hit = calculatePlayerHitDamage(stats.damage, stats.critChance, Math.random(), mult * vulnMult);
-        this.damageEnemy(e, hit.damage, hit.isCrit, Math.cos(p.angle), Math.sin(p.angle), false);
-        if (stats.lifesteal > 0) p.hp = Math.min(stats.maxHp, p.hp + Math.max(1, Math.round(hit.damage * stats.lifesteal)));
-        if (Math.random() < stats.burnChance) applyStatusEffect(e.effects, 'burn', 3.5, Math.max(4, Math.round(stats.damage * 0.25)));
-        if (Math.random() < stats.frostChance) applyStatusEffect(e.effects, 'frost', 3.2, 1);
-        if (Math.random() < stats.bleedChance) applyStatusEffect(e.effects, 'bleed', 4.0, Math.max(4, Math.round(stats.damage * 0.22)));
+    } else {
+      // Melee / Dagger Arc
+      p.attackSwingTimer = 0.16;
+      p.attackSwingAngle = p.angle;
+      const range = stats.range * (isFinisher ? 1.14 : 1);
+      for (const e of [...this.enemies]) {
+        if (isPointInSlashArc(p.x, p.y, p.angle, range, stats.arc, e.x, e.y, e.radius)) {
+          const vulnMult = hasStatus(e.effects, 'vulnerable') ? 1.32 : 1;
+          const hit = calculatePlayerHitDamage(stats.damage, stats.critChance, Math.random(), mult * vulnMult);
+          this.hitEnemyWithElement(e, hit.damage, hit.isCrit, el, Math.cos(p.angle), Math.sin(p.angle));
+        }
+      }
+      if (this.boss && !this.boss.defeated && this.boss.state !== 'dormant') {
+        if (isPointInSlashArc(p.x, p.y, p.angle, range, stats.arc, this.boss.x, this.boss.y, this.boss.radius)) {
+          const vulnMult = hasStatus(this.boss.effects, 'vulnerable') ? 1.25 : 1;
+          const hit = calculatePlayerHitDamage(stats.damage, stats.critChance, Math.random(), mult * vulnMult);
+          this.hitBossWithElement(this.boss, hit.damage, hit.isCrit, el);
+        }
       }
     }
 
-    if (this.boss && !this.boss.defeated && this.boss.state !== 'dormant') {
-      const b = this.boss;
-      if (isPointInSlashArc(p.x, p.y, p.angle, range, stats.arc, b.x, b.y, b.radius)) {
-        const vulnMult = hasStatus(b.effects, 'vulnerable') ? 1.25 : 1;
-        const hit = calculatePlayerHitDamage(stats.damage, stats.critChance, Math.random(), mult * vulnMult);
-        this.damageBoss(b, hit.damage, hit.isCrit);
-        if (stats.lifesteal > 0) p.hp = Math.min(stats.maxHp, p.hp + Math.max(1, Math.round(hit.damage * stats.lifesteal)));
-        if (Math.random() < stats.burnChance) applyStatusEffect(b.effects, 'burn', 3.5, Math.max(5, Math.round(stats.damage * 0.22)));
-        if (Math.random() < stats.frostChance) applyStatusEffect(b.effects, 'frost', 2.8, 1);
+    // 3x Volt Stormbringer passive chain lightning every 3rd hit
+    if (p.hitCount % 3 === 0 && stats.synergy.activeTraits.some((t) => t.element === 'volt')) {
+      const targets = this.enemies.slice(0, 3);
+      for (const t of targets) {
+        if (dist(p.x, p.y, t.x, t.y) < 280) {
+          this.hitEnemyWithElement(t, Math.round(stats.damage * 0.65), false, 'volt', 0, 0);
+        }
       }
     }
 
     p.comboStep = (p.comboStep + 1) % 3;
+  }
+
+  private hitEnemyWithElement(
+    e: EnemyEntity,
+    dmg: number,
+    isCrit: boolean,
+    el: ElementKind,
+    kbX: number,
+    kbY: number
+  ): void {
+    const stats = computeDerivedStats(this.progression, this.player.effects);
+    this.damageEnemy(e, dmg, isCrit, kbX, kbY, false);
+    if (stats.lifesteal > 0) this.player.hp = Math.min(stats.maxHp, this.player.hp + Math.max(1, Math.round(dmg * stats.lifesteal)));
+    if (el === 'fire' || Math.random() < stats.burnChance) applyStatusEffect(e.effects, 'burn', 3.5, Math.max(4, Math.round(stats.damage * 0.25)));
+    if (el === 'frost' || Math.random() < stats.frostChance) applyStatusEffect(e.effects, 'frost', 3.2, 1);
+    if (el === 'nature') applyStatusEffect(e.effects, 'poison', 3.5, 5);
+    if (Math.random() < stats.bleedChance) applyStatusEffect(e.effects, 'bleed', 4.0, Math.max(4, Math.round(stats.damage * 0.22)));
+
+    const reaction = applyElementStack(e.elementStacks, el);
+    if (reaction) {
+      this.triggerTriadReaction(e.x, e.y, reaction, Math.round(stats.damage * reaction.bonusDamageMult));
+    }
+  }
+
+  private hitBossWithElement(b: BossEntity, dmg: number, isCrit: boolean, el: ElementKind): void {
+    const stats = computeDerivedStats(this.progression, this.player.effects);
+    this.damageBoss(b, dmg, isCrit);
+    if (el === 'fire') applyStatusEffect(b.effects, 'burn', 3.5, Math.max(5, Math.round(stats.damage * 0.22)));
+    if (el === 'frost') applyStatusEffect(b.effects, 'frost', 2.8, 1);
+    const reaction = applyElementStack(b.elementStacks, el);
+    if (reaction) {
+      this.triggerTriadReaction(b.x, b.y, reaction, Math.round(stats.damage * reaction.bonusDamageMult));
+    }
+  }
+
+  private triggerTriadReaction(
+    x: number,
+    y: number,
+    reaction: NonNullable<ReturnType<typeof applyElementStack>>,
+    bonusDmg: number
+  ): void {
+    this.runStats.triadsTriggered += 1;
+    this.emitQuestEvent('trigger_triad');
+    this.audio.play('legendary');
+    this.hitstopTimer = 0.045;
+    this.triggerShake(10);
+    this.spawnBurst(x, y, reaction.color, 28);
+    this.spawnFloatingText(x, y - 34, `${reaction.name}!`, reaction.color, 1.38);
+
+    for (const e of [...this.enemies]) {
+      if (dist(x, y, e.x, e.y) < 155) {
+        this.damageEnemy(e, bonusDmg, true, 0, 0, true);
+        if (reaction.effect === 'deep_freeze') {
+          e.stunTimer = 2.8;
+          applyStatusEffect(e.effects, 'vulnerable', 4.5, 1);
+        } else if (reaction.effect === 'void_pull') {
+          e.x += (x - e.x) * 0.45;
+          e.y += (y - e.y) * 0.45;
+          applyStatusEffect(e.effects, 'vulnerable', 4.0, 1);
+        } else if (reaction.effect === 'aoe_burn') {
+          applyStatusEffect(e.effects, 'burn', 4.5, Math.max(6, Math.round(bonusDmg * 0.25)));
+        }
+      }
+    }
+    if (this.boss && !this.boss.defeated && dist(x, y, this.boss.x, this.boss.y) < 165) {
+      this.damageBoss(this.boss, bonusDmg, true);
+    }
+  }
+
+  private castHeroSkill(slot: 'q' | 'e' | 'r'): void {
+    const p = this.player;
+    const hero = HERO_CLASSES[this.progression.heroClass];
+    const meta = hero.skills[slot];
+    const cdKey = slot === 'q' ? 'slashWave' : slot === 'e' ? 'lanternFlare' : 'ironWard';
+    if (p.skillCooldowns[cdKey] > 0) return;
+    p.skillCooldowns[cdKey] = meta.cooldown;
+
+    const stats = computeDerivedStats(this.progression, p.effects);
+    const elMeta = ELEMENT_META[meta.element];
+
+    if (slot === 'q') {
+      this.audio.play('slashWave');
+      const count = hero.id === 'archer' ? 5 : hero.id === 'assassin' ? 3 : 1;
+      for (let i = 0; i < count; i++) {
+        const spread = count === 1 ? 0 : (i - (count - 1) / 2) * 0.16;
+        this.projectiles.push({
+          id: nextUid('sq'),
+          x: p.x + Math.cos(p.angle) * 24,
+          y: p.y + Math.sin(p.angle) * 24,
+          vx: Math.cos(p.angle + spread) * 510,
+          vy: Math.sin(p.angle + spread) * 510,
+          radius: hero.id === 'mage' ? 20 : 14,
+          damage: Math.round(stats.damage * (count > 1 ? 0.9 : 1.55)),
+          life: 0.85,
+          color: elMeta.color,
+          owner: 'player',
+          piercing: hero.id === 'fighter',
+          element: meta.element,
+          hitIds: [],
+        });
+      }
+    } else if (slot === 'e') {
+      p.flareTimer = 0.6;
+      this.audio.play('flare');
+      this.triggerShake(7);
+      this.spawnBurst(p.x, p.y, elMeta.color, 26);
+
+      if (hero.id === 'assassin') {
+        p.x = clamp(p.x + Math.cos(p.angle) * 145, 70, this.level.width - 70);
+        p.y = clamp(p.y + Math.sin(p.angle) * 145, 70, this.level.height - 70);
+      }
+
+      for (const e of [...this.enemies]) {
+        if (dist(p.x, p.y, e.x, e.y) <= 215) {
+          e.stunTimer = hero.id === 'mage' ? 2.5 : 1.6;
+          this.hitEnemyWithElement(e, Math.round(stats.damage * 0.95), false, meta.element, 0, 0);
+        }
+      }
+      if (this.boss && !this.boss.defeated && dist(p.x, p.y, this.boss.x, this.boss.y) <= 245) {
+        if (this.boss.kind === 'vespera') {
+          this.boss.visible = true;
+          this.boss.shielded = false;
+          this.boss.revealTimer = 6.5;
+        }
+        this.hitBossWithElement(this.boss, Math.round(stats.damage * 1.1), false, meta.element);
+      }
+    } else {
+      this.audio.play('ward');
+      if (hero.id === 'assassin') {
+        applyStatusEffect(p.effects, 'stealth', 4.0, 1);
+        this.spawnBurst(p.x, p.y, '#c485ff', 22);
+      } else if (hero.id === 'archer') {
+        applyStatusEffect(p.effects, 'haste', 5.0, 1);
+        p.x = clamp(p.x - Math.cos(p.angle) * 130, 70, this.level.width - 70);
+        p.y = clamp(p.y - Math.sin(p.angle) * 130, 70, this.level.height - 70);
+      } else if (hero.id === 'mage') {
+        const targets = this.enemies.slice(0, 5);
+        for (const t of targets) {
+          this.hitEnemyWithElement(t, Math.round(stats.damage * 1.4), true, 'volt', 0, 0);
+          this.spawnBurst(t.x, t.y, '#ffe169', 14);
+        }
+        if (this.boss && !this.boss.defeated) {
+          this.hitBossWithElement(this.boss, Math.round(stats.damage * 1.6), true, 'volt');
+        }
+      } else {
+        p.ironWardTimer = 4.0;
+        applyStatusEffect(p.effects, 'ward', 4.0, 1);
+        this.spawnBurst(p.x, p.y, '#58e296', 18);
+      }
+    }
+    this.callbacks.onToast(`${meta.name}!`, 'good');
   }
 
   private triggerParry(): void {
@@ -1296,99 +1534,13 @@ export class GameEngine {
     p.dashTimer = DASH_DURATION;
     p.invulnTimer = DASH_DURATION + 0.1;
     p.dashCooldownTimer = stats.dashCooldown;
+    if (stats.synergy.activeTraits.some((t) => t.element === 'shadow')) {
+      applyStatusEffect(p.effects, 'stealth', 1.2, 1);
+    }
     this.audio.play('dash');
-    this.spawnBurst(p.x, p.y, '#7be6e3', 8);
   }
 
-  private castSlashWave(): void {
-    const p = this.player;
-    if (p.skillCooldowns.slashWave > 0) return;
-    const lv = this.progression.skills.slashWave;
-    const stats = computeDerivedStats(this.progression, p.effects);
-    p.skillCooldowns.slashWave = Math.max(2.4, (SKILL_CONFIGS[0].baseCooldown ?? 4.5) - (lv - 1) * 0.4);
-    this.audio.play('slashWave');
-
-    this.projectiles.push({
-      id: nextUid('wave'),
-      x: p.x + Math.cos(p.angle) * 24,
-      y: p.y + Math.sin(p.angle) * 24,
-      vx: Math.cos(p.angle) * 470,
-      vy: Math.sin(p.angle) * 470,
-      radius: 18 + lv * 2,
-      damage: Math.round(stats.damage * (1.15 + lv * 0.25)),
-      life: 0.72 + lv * 0.08,
-      color: '#6ef2f2',
-      owner: 'player',
-      piercing: true,
-      hitIds: [],
-    });
-    this.triggerShake(4);
-  }
-
-  private castLanternFlare(): void {
-    const p = this.player;
-    if (p.skillCooldowns.lanternFlare > 0) return;
-    const lv = this.progression.skills.lanternFlare;
-    const stats = computeDerivedStats(this.progression, p.effects);
-    p.skillCooldowns.lanternFlare = Math.max(4.5, (SKILL_CONFIGS[1].baseCooldown ?? 8) - (lv - 1) * 0.65);
-    p.flareTimer = 0.6;
-    this.audio.play('flare');
-    this.triggerShake(7);
-
-    const flareRadius = 215 + lv * 24;
-    const stunDuration = 1.6 + lv * 0.32;
-    this.spawnBurst(p.x, p.y, '#ffd97a', 26);
-
-    for (const e of [...this.enemies]) {
-      if (dist(p.x, p.y, e.x, e.y) <= flareRadius) {
-        e.stunTimer = stunDuration;
-        applyStatusEffect(e.effects, 'burn', 3.0, Math.round(stats.damage * 0.2));
-        this.damageEnemy(e, Math.round(stats.damage * 0.65), false, 0, 0, true);
-      }
-    }
-
-    if (this.boss && !this.boss.defeated && dist(p.x, p.y, this.boss.x, this.boss.y) <= flareRadius + 40) {
-      if (this.boss.kind === 'vespera') {
-        this.boss.visible = true;
-        this.boss.shielded = false;
-        this.boss.revealTimer = 6.5;
-        this.bossHintText = 'Suar Lentera menyingkap Vespera!';
-        this.bossHintTimer = 3.5;
-      }
-      this.damageBoss(this.boss, Math.round(stats.damage * 0.8), false);
-    }
-  }
-
-  private castIronWard(): void {
-    const p = this.player;
-    if (p.skillCooldowns.ironWard > 0) return;
-    const lv = this.progression.skills.ironWard;
-    p.skillCooldowns.ironWard = Math.max(6.5, (SKILL_CONFIGS[2].baseCooldown ?? 11) - (lv - 1) * 0.85);
-    p.ironWardTimer = 3.2 + lv * 0.6;
-    applyStatusEffect(p.effects, 'ward', p.ironWardTimer, 1);
-    this.audio.play('ward');
-    this.spawnBurst(p.x, p.y, '#58e296', 18);
-
-    for (const e of this.enemies) {
-      const d = dist(p.x, p.y, e.x, e.y);
-      if (d < 150 && d > 0) {
-        const a = Math.atan2(e.y - p.y, e.x - p.x);
-        e.x += Math.cos(a) * 65;
-        e.y += Math.sin(a) * 65;
-        e.stunTimer = 0.7;
-      }
-    }
-    this.callbacks.onToast('Perisai Akar aktif — 60% damage diredam!', 'good');
-  }
-
-  private damageEnemy(
-    e: EnemyEntity,
-    dmg: number,
-    isCrit: boolean,
-    kbX: number,
-    kbY: number,
-    isDot: boolean
-  ): void {
+  private damageEnemy(e: EnemyEntity, dmg: number, isCrit: boolean, kbX: number, kbY: number, isDot: boolean): void {
     const finalDmg = e.elite === 'armored' && !isDot ? Math.max(2, Math.round(dmg * 0.72)) : dmg;
     e.hp -= finalDmg;
     e.hitFlashTimer = 0.12;
@@ -1399,86 +1551,36 @@ export class GameEngine {
     }
     this.runStats.damageDealt += finalDmg;
     if (isCrit) {
-      this.hitstopTimer = 0.032;
+      this.hitstopTimer = 0.03;
       this.triggerShake(5);
     }
-    this.spawnFloatingText(
-      e.x,
-      e.y - e.radius - 8,
-      isCrit ? `${finalDmg}!` : `${finalDmg}`,
-      isDot ? '#ff9d57' : isCrit ? '#ffd97a' : '#f4f0e6',
-      isCrit ? 1.25 : isDot ? 0.85 : 1
-    );
+    this.spawnFloatingText(e.x, e.y - e.radius - 8, isCrit ? `${finalDmg}!` : `${finalDmg}`, isDot ? '#ff9d57' : isCrit ? '#ffd97a' : '#f4f0e6', isCrit ? 1.22 : 0.95);
 
     if (e.hp <= 0) {
       this.enemies = this.enemies.filter((x) => x.id !== e.id);
       this.runStats.enemiesDefeated += 1;
+      this.emitQuestEvent('kill_enemy');
       const stats = computeDerivedStats(this.progression, this.player.effects);
-      const shardReward = Math.round(e.shardReward * stats.shardMultiplier);
-      const goldReward = Math.round(e.goldReward * stats.goldMultiplier);
+
+      if (stats.synergy.activeTraits.some((t) => t.element === 'nature')) {
+        this.player.hp = Math.min(stats.maxHp, this.player.hp + 8);
+      }
 
       this.pickups.push({
-        id: nextUid('sh'),
-        x: e.x - 6,
-        y: e.y,
-        vx: (Math.random() - 0.5) * 60,
-        vy: (Math.random() - 0.5) * 60,
-        kind: 'shard',
-        value: shardReward,
-        life: 35,
+        id: nextUid('sh'), x: e.x - 6, y: e.y, vx: 0, vy: 0, kind: 'shard', value: Math.round(e.shardReward * stats.shardMultiplier), life: 35,
       });
       this.pickups.push({
-        id: nextUid('gd'),
-        x: e.x + 6,
-        y: e.y,
-        vx: (Math.random() - 0.5) * 60,
-        vy: (Math.random() - 0.5) * 60,
-        kind: 'gold',
-        value: goldReward,
-        life: 35,
+        id: nextUid('gd'), x: e.x + 6, y: e.y, vx: 0, vy: 0, kind: 'gold', value: Math.round(e.goldReward * stats.goldMultiplier), life: 35,
       });
 
       if (e.elite || e.kind === 'mimic') {
-        if (e.elite) this.runStats.elitesDefeated += 1;
-        const dropRarity = rollRarity(
-          0.5 + DIFFICULTY_META[this.settings.difficulty].rarityBonus,
-          e.kind === 'mimic' ? 'rare' : 'uncommon'
-        );
-        const item = generateLootItem(this.levelIndex, dropRarity);
-        this.pickups.push({
-          id: nextUid('it'),
-          x: e.x,
-          y: e.y + 8,
-          vx: (Math.random() - 0.5) * 40,
-          vy: (Math.random() - 0.5) * 40,
-          kind: 'item',
-          value: 1,
-          life: 60,
-          rarity: item.rarity,
-          item,
-        });
-        if (Math.random() < 0.55) {
-          this.pickups.push({
-            id: nextUid('ky'),
-            x: e.x,
-            y: e.y - 8,
-            vx: (Math.random() - 0.5) * 50,
-            vy: (Math.random() - 0.5) * 50,
-            kind: 'key',
-            value: 1,
-            life: 45,
-          });
+        if (e.elite) {
+          this.runStats.elitesDefeated += 1;
+          this.emitQuestEvent('kill_elite');
         }
-      } else if (Math.random() < 0.2) {
+        const item = generateLootItem(this.levelIndex, rollRarity(0.5, e.kind === 'mimic' ? 'rare' : 'uncommon'));
         this.pickups.push({
-          id: nextUid('pot'),
-          x: e.x + 12,
-          y: e.y,
-          vx: (Math.random() - 0.5) * 50,
-          vy: (Math.random() - 0.5) * 50,
-          kind: 'potion',
-          value: 1,
-          life: 30,
+          id: nextUid('it'), x: e.x, y: e.y + 8, vx: 0, vy: 0, kind: 'item', value: 1, life: 60, rarity: item.rarity, item,
         });
       }
       this.spawnBurst(e.x, e.y, '#6cf5ed', 14);
@@ -1486,23 +1588,12 @@ export class GameEngine {
   }
 
   private damageBoss(b: BossEntity, rawDmg: number, isCrit: boolean): void {
-    const mult = b.shielded ? 0.3 : 1;
-    const dmg = Math.max(1, Math.round(rawDmg * mult));
+    const dmg = Math.max(1, Math.round(rawDmg * (b.shielded ? 0.3 : 1)));
     b.hp -= dmg;
     b.hitFlashTimer = 0.1;
     this.runStats.damageDealt += dmg;
     this.audio.play(isCrit ? 'crit' : 'hit');
-    if (isCrit) {
-      this.hitstopTimer = 0.036;
-      this.triggerShake(6);
-    }
-    this.spawnFloatingText(
-      b.x + (Math.random() - 0.5) * 24,
-      b.y - b.radius - 10,
-      b.shielded ? `${dmg} (Kabut)` : isCrit ? `${dmg}!` : `${dmg}`,
-      b.shielded ? '#9ec9d6' : isCrit ? '#ffd97a' : '#fff',
-      isCrit ? 1.25 : 1
-    );
+    this.spawnFloatingText(b.x + (Math.random() - 0.5) * 24, b.y - b.radius - 10, b.shielded ? `${dmg} (Kabut)` : `${dmg}`, b.shielded ? '#9ec9d6' : isCrit ? '#ffd97a' : '#fff', isCrit ? 1.2 : 1);
 
     if (b.hp <= 0) {
       b.hp = 0;
@@ -1511,77 +1602,45 @@ export class GameEngine {
       this.telegraphs = [];
       this.projectiles = this.projectiles.filter((pr) => pr.owner === 'player');
       this.runStats.bossesDefeated += 1;
-      const bonusShards = 60 + this.levelIndex * 35;
-      const bonusGold = 120 + this.levelIndex * 70;
-      this.progression.shards += bonusShards;
-      this.progression.gold += bonusGold;
+      this.emitQuestEvent('kill_boss');
+      this.progression.shards += 65 + this.levelIndex * 35;
+      this.progression.gold += 130 + this.levelIndex * 70;
       this.progression.essence += 1;
-
-      const bossItem = generateLootItem(this.levelIndex, rollRarity(0.95, 'rare'));
-      if (!addItemToInventory(this.progression, bossItem)) {
-        this.pickups.push({
-          id: nextUid('bi'),
-          x: b.x,
-          y: b.y,
-          vx: 0,
-          vy: 0,
-          kind: 'item',
-          value: 1,
-          life: 90,
-          rarity: bossItem.rarity,
-          item: bossItem,
-        });
+      if (!this.activeDungeon && !this.world.defeatedZoneBosses.includes(this.levelIndex)) {
+        this.world.defeatedZoneBosses.push(this.levelIndex);
       }
-
+      const bossItem = generateLootItem(this.levelIndex, rollRarity(0.95, 'rare'));
+      addItemToInventory(this.progression, bossItem);
       this.audio.play('victory');
       this.triggerShake(16);
       this.spawnBurst(b.x, b.y, '#ffd97a', 45);
-      this.spawnBurst(b.x, b.y, '#c28aff', 30);
       this.saveProgress();
 
-      if (this.levelIndex === TOTAL_LEVELS - 1) {
-        setTimeout(() => {
-          this.mode = 'victory';
-          clearSave();
-          this.emitSnapshot();
-        }, 1200);
+      if (!this.activeDungeon && this.levelIndex === TOTAL_LEVELS - 1) {
+        setTimeout(() => { this.mode = 'victory'; this.emitSnapshot(); }, 1200);
       } else {
-        this.callbacks.onToast(
-          `${b.name} tumbang! +1 Essence, +${bonusGold} Gold & ${bossItem.name} [${RARITY_META[bossItem.rarity].label}]!`,
-          'good'
-        );
+        this.callbacks.onToast(`${b.name} tumbang! +1 Essence, ${bossItem.name} [${RARITY_META[bossItem.rarity].label}]!`, 'good');
       }
       this.emitSnapshot();
     }
   }
 
-  private damagePlayer(
-    raw: number,
-    stats: ReturnType<typeof computeDerivedStats>,
-    ignoreInvuln = false,
-    attacker?: EnemyEntity,
-    appliesEffect?: Parameters<typeof applyStatusEffect>[1],
-    customColor?: string
-  ): boolean {
+  private damagePlayer(raw: number, stats: ReturnType<typeof computeDerivedStats>, ignoreInvuln = false, attacker?: EnemyEntity, appliesEffect?: Parameters<typeof applyStatusEffect>[1], customColor?: string): boolean {
     const p = this.player;
     if (!ignoreInvuln && p.invulnTimer > 0) return false;
-
-    // Active Parry Check!
     if (!ignoreInvuln && p.parryTimer > 0) {
       p.parryTimer = 0;
       p.invulnTimer = 0.5;
       p.stamina = Math.min(p.maxStamina, p.stamina + 30);
       this.runStats.parriesLanded += 1;
+      this.emitQuestEvent('land_parry');
       this.hitstopTimer = 0.06;
       this.audio.play('parry');
       this.triggerShake(7);
-      this.spawnBurst(p.x, p.y, '#ffd97a', 18);
       this.spawnFloatingText(p.x, p.y - 30, 'PARRY!', '#ffd97a', 1.35);
       if (attacker) {
         attacker.stunTimer = 2.0;
         applyStatusEffect(attacker.effects, 'vulnerable', 4.5, 1);
-      } else if (this.boss && !this.boss.defeated && dist(p.x, p.y, this.boss.x, this.boss.y) < 160) {
-        applyStatusEffect(this.boss.effects, 'vulnerable', 4.0, 1);
       }
       return false;
     }
@@ -1593,18 +1652,12 @@ export class GameEngine {
     this.triggerShake(8);
     if (!customColor) this.audio.play('playerHurt');
     this.spawnFloatingText(p.x, p.y - 22, `-${dmg}`, customColor ?? '#ff6b6b', 1.05);
-
     if (appliesEffect && !(appliesEffect === 'poison' && hasStatus(p.effects, 'antidote'))) {
-      applyStatusEffect(p.effects, appliesEffect, 4.0, appliesEffect === 'poison' ? 5 : 6);
+      applyStatusEffect(p.effects, appliesEffect, 4.0, 5);
     }
-    if (attacker && stats.thorns > 0 && !ignoreInvuln) {
-      this.damageEnemy(attacker, stats.thorns, false, 0, 0, true);
-    }
-
     if (p.hp <= 0) {
       this.runStats.deaths += 1;
-      const lost = Math.round(this.progression.shards * DEATH_SHARD_PENALTY);
-      this.progression.shards = Math.max(0, this.progression.shards - lost);
+      this.progression.shards = Math.max(0, this.progression.shards - Math.round(this.progression.shards * DEATH_SHARD_PENALTY));
       this.saveProgress();
       this.mode = 'gameover';
       this.emitSnapshot();
@@ -1618,15 +1671,11 @@ export class GameEngine {
       t.timer += dt;
       if (!t.triggered && t.timer >= t.duration) {
         t.triggered = true;
-        this.triggerShake(t.source === 'boss' ? 8 : 4);
         if (t.kind === 'circle') {
           this.spawnBurst(t.x, t.y, t.color, 14);
-          if (dist(p.x, p.y, t.x, t.y) <= t.radius + p.radius * 0.6) {
-            this.damagePlayer(t.damage, stats, false, undefined, t.appliesEffect);
-          }
+          if (dist(p.x, p.y, t.x, t.y) <= t.radius + p.radius * 0.6) this.damagePlayer(t.damage, stats, false, undefined, t.appliesEffect);
         } else if (t.kind === 'line' && t.endX !== undefined && t.endY !== undefined) {
-          const d = pointToSegmentDistance(p.x, p.y, t.x, t.y, t.endX, t.endY);
-          if (d <= (t.width ?? 40) * 0.5 + p.radius * 0.5) {
+          if (pointToSegmentDistance(p.x, p.y, t.x, t.y, t.endX, t.endY) <= (t.width ?? 40) * 0.5 + p.radius * 0.5) {
             this.damagePlayer(t.damage, stats, false, undefined, t.appliesEffect);
           }
         }
@@ -1640,6 +1689,15 @@ export class GameEngine {
   private updateProjectiles(dt: number, stats: ReturnType<typeof computeDerivedStats>): void {
     const p = this.player;
     for (const pr of [...this.projectiles]) {
+      if (pr.homing && pr.owner === 'player') {
+        const nearest = this.enemies[0] ?? (this.boss && !this.boss.defeated ? this.boss : null);
+        if (nearest && dist(pr.x, pr.y, nearest.x, nearest.y) < 300) {
+          const desired = Math.atan2(nearest.y - pr.y, nearest.x - pr.x);
+          const spd = Math.hypot(pr.vx, pr.vy);
+          pr.vx += (Math.cos(desired) * spd - pr.vx) * Math.min(1, dt * 6);
+          pr.vy += (Math.sin(desired) * spd - pr.vy) * Math.min(1, dt * 6);
+        }
+      }
       pr.x += pr.vx * dt;
       pr.y += pr.vy * dt;
       pr.life -= dt;
@@ -1647,33 +1705,27 @@ export class GameEngine {
         this.projectiles = this.projectiles.filter((x) => x.id !== pr.id);
         continue;
       }
-
       if (pr.owner === 'enemy') {
         if (circleIntersectsCircle(pr.x, pr.y, pr.radius, p.x, p.y, p.radius)) {
           this.damagePlayer(pr.damage, stats, false, undefined, pr.appliesEffect);
           this.projectiles = this.projectiles.filter((x) => x.id !== pr.id);
         }
       } else {
+        const el = pr.element ?? stats.primaryElement;
         for (const e of [...this.enemies]) {
           if (pr.hitIds?.includes(e.id)) continue;
           if (circleIntersectsCircle(pr.x, pr.y, pr.radius, e.x, e.y, e.radius)) {
             pr.hitIds?.push(e.id);
-            this.damageEnemy(e, pr.damage, false, 0, 0, false);
+            this.hitEnemyWithElement(e, pr.damage, false, el, 0, 0);
             if (!pr.piercing) {
               this.projectiles = this.projectiles.filter((x) => x.id !== pr.id);
               break;
             }
           }
         }
-        if (
-          this.boss &&
-          !this.boss.defeated &&
-          this.boss.state !== 'dormant' &&
-          !pr.hitIds?.includes(this.boss.id) &&
-          circleIntersectsCircle(pr.x, pr.y, pr.radius, this.boss.x, this.boss.y, this.boss.radius)
-        ) {
+        if (this.boss && !this.boss.defeated && this.boss.state !== 'dormant' && !pr.hitIds?.includes(this.boss.id) && circleIntersectsCircle(pr.x, pr.y, pr.radius, this.boss.x, this.boss.y, this.boss.radius)) {
           pr.hitIds?.push(this.boss.id);
-          this.damageBoss(this.boss, pr.damage, false);
+          this.hitBossWithElement(this.boss, pr.damage, false, el);
         }
       }
     }
@@ -1683,45 +1735,22 @@ export class GameEngine {
     const p = this.player;
     for (const orb of [...this.pickups]) {
       orb.life -= dt;
-      orb.vx *= 0.92;
-      orb.vy *= 0.92;
       const d = dist(p.x, p.y, orb.x, orb.y);
       if (d < 130 && orb.kind !== 'item') {
         const a = Math.atan2(p.y - orb.y, p.x - orb.x);
-        orb.vx += Math.cos(a) * 480 * dt;
-        orb.vy += Math.sin(a) * 480 * dt;
+        orb.x += Math.cos(a) * 240 * dt;
+        orb.y += Math.sin(a) * 240 * dt;
       }
-      orb.x += orb.vx * dt;
-      orb.y += orb.vy * dt;
-
       if (d < 28) {
-        if (orb.kind === 'shard') {
-          this.progression.shards += orb.value;
-          this.spawnFloatingText(orb.x, orb.y - 12, `+${orb.value} Shards`, '#7ef7f0', 0.85);
-        } else if (orb.kind === 'gold') {
-          this.progression.gold += orb.value;
-          this.spawnFloatingText(orb.x, orb.y - 12, `+${orb.value}g`, '#ffd257', 0.9);
-        } else if (orb.kind === 'key') {
-          this.progression.keys += 1;
-          this.spawnFloatingText(orb.x, orb.y - 12, '+1 Kunci!', '#7fd3ff', 1);
-        } else if (orb.kind === 'essence') {
-          this.progression.essence += orb.value;
-        } else if (orb.kind === 'potion') {
-          this.progression.consumables.potion = (this.progression.consumables.potion ?? 0) + 1;
-          this.progression.potions = this.progression.consumables.potion;
-          this.spawnFloatingText(orb.x, orb.y - 12, '+1 Ramuan', '#ff8c8c', 0.9);
-        } else if (orb.kind === 'item' && orb.item) {
+        if (orb.kind === 'shard') this.progression.shards += orb.value;
+        else if (orb.kind === 'gold') this.progression.gold += orb.value;
+        else if (orb.kind === 'key') this.progression.keys += 1;
+        else if (orb.kind === 'item' && orb.item) {
           if (!addItemToInventory(this.progression, orb.item)) {
-            this.callbacks.onToast('Tas penuh! Jual item di Kaelen.', 'warn');
+            this.callbacks.onToast('Tas penuh!', 'warn');
             continue;
           }
-          this.callbacks.onToast(
-            `Loot didapat: ${orb.item.name} [${RARITY_META[orb.item.rarity].label}]!`,
-            'good'
-          );
-          if (orb.item.rarity === 'legendary' || orb.item.rarity === 'epic') {
-            this.audio.play('legendary');
-          }
+          this.callbacks.onToast(`Loot: ${orb.item.name} [${RARITY_META[orb.item.rarity].label}]`, 'good');
         }
         this.audio.play('pickup');
         this.pickups = this.pickups.filter((x) => x.id !== orb.id);
@@ -1755,8 +1784,6 @@ export class GameEngine {
   }
 
   private spawnFirefly(): void {
-    const color =
-      this.levelIndex === 2 ? '#c799ff' : this.levelIndex === 1 ? '#78f5ec' : '#ffd985';
     this.particles.push({
       x: this.camX + (Math.random() - 0.5) * this.viewW * 1.15,
       y: this.camY + (Math.random() - 0.5) * this.viewH * 1.15,
@@ -1765,7 +1792,7 @@ export class GameEngine {
       size: 1.8 + Math.random() * 2.2,
       life: 2.5 + Math.random() * 3,
       maxLife: 5.5,
-      color,
+      color: this.levelIndex === 2 ? '#c799ff' : this.levelIndex === 1 ? '#78f5ec' : '#ffd985',
       alpha: 0.72,
       glow: true,
     });
@@ -1776,18 +1803,7 @@ export class GameEngine {
       const a = Math.random() * Math.PI * 2;
       const spd = 40 + Math.random() * 160;
       const life = 0.25 + Math.random() * 0.38;
-      this.particles.push({
-        x,
-        y,
-        vx: Math.cos(a) * spd,
-        vy: Math.sin(a) * spd,
-        size: 2.5 + Math.random() * 3,
-        life,
-        maxLife: life,
-        color,
-        alpha: 0.95,
-        glow: true,
-      });
+      this.particles.push({ x, y, vx: Math.cos(a) * spd, vy: Math.sin(a) * spd, size: 2.5 + Math.random() * 3, life, maxLife: life, color, alpha: 0.95, glow: true });
     }
   }
 
@@ -1805,6 +1821,7 @@ export class GameEngine {
         level: this.level,
         player: this.player,
         progression: this.progression,
+        quests: this.world.quests,
         lanternRadius: stats.lanternRadius,
         enemies: this.enemies,
         boss: this.boss,
@@ -1819,7 +1836,7 @@ export class GameEngine {
         shakeY,
         time: this.time,
         lightningFlash: this.lightningFlash,
-        weatherEnabled: this.settings.weatherEnabled,
+        weatherEnabled: this.settings.weatherEnabled && !this.level.isHub && !this.level.isDungeon,
         showMinimap: this.mode === 'playing',
       },
       this.viewW,
@@ -1828,25 +1845,32 @@ export class GameEngine {
   }
 
   private emitSnapshot(): void {
+    const hero = HERO_CLASSES[this.progression.heroClass];
     const stats = computeDerivedStats(this.progression, this.player.effects);
-    const weapon = WEAPON_TIERS[this.progression.weaponTier];
-    const qMax = Math.max(2.4, (SKILL_CONFIGS[0].baseCooldown ?? 4.5) - (this.progression.skills.slashWave - 1) * 0.4);
-    const eMax = Math.max(4.5, (SKILL_CONFIGS[1].baseCooldown ?? 8) - (this.progression.skills.lanternFlare - 1) * 0.65);
-    const rMax = Math.max(6.5, (SKILL_CONFIGS[2].baseCooldown ?? 11) - (this.progression.skills.ironWard - 1) * 0.85);
-
     const bossActive = Boolean(this.boss && !this.boss.defeated && this.boss.state !== 'dormant');
-    const objective = this.bossClearedThisLevel
-      ? this.levelIndex < TOTAL_LEVELS - 1
-        ? 'Bos kalah! Tekan Tab → Masuk ke Wilayah Berikutnya'
-        : 'Kiki terbebas!'
-      : this.level.gateOpen
-        ? this.level.objectiveBoss
-        : this.level.objectivePuzzle;
+    const dungeonLabel = this.activeDungeon
+      ? `${DUNGEON_META[this.activeDungeon].name} (${this.dungeonRoom}/${DUNGEON_META[this.activeDungeon].totalRooms})`
+      : '';
+
+    const objective = this.level.isHub
+      ? this.level.objectivePuzzle
+      : this.bossClearedThisLevel
+        ? this.activeDungeon
+          ? 'Boss kalah! Masuk Portal utara untuk keluar'
+          : 'Boss kalah! Tekan M untuk wilayah berikutnya'
+        : this.level.gateOpen
+          ? this.level.objectiveBoss
+          : this.level.objectivePuzzle;
 
     this.callbacks.onSnapshot({
       mode: this.mode,
+      currentZone: this.currentZone,
+      inDungeon: Boolean(this.activeDungeon),
+      dungeonLabel,
       levelIndex: this.levelIndex,
       levelName: this.level.name,
+      heroClass: this.progression.heroClass,
+      heroSkillNames: { q: hero.skills.q.name, e: hero.skills.e.name, r: hero.skills.r.name },
       hp: Math.round(this.player.hp),
       maxHp: stats.maxHp,
       stamina: Math.round(this.player.stamina),
@@ -1861,7 +1885,7 @@ export class GameEngine {
       essence: this.progression.essence,
       keys: this.progression.keys,
       consumables: { ...this.progression.consumables },
-      weaponName: weapon.name,
+      weaponName: WEAPON_TIERS[this.progression.weaponTier].name,
       objective,
       bossActive,
       bossName: this.boss?.name ?? '',
@@ -1871,32 +1895,40 @@ export class GameEngine {
       bossHint: this.bossHintText,
       cooldowns: {
         q: Math.max(0, this.player.skillCooldowns.slashWave),
-        qMax,
+        qMax: hero.skills.q.cooldown,
         e: Math.max(0, this.player.skillCooldowns.lanternFlare),
-        eMax,
+        eMax: hero.skills.e.cooldown,
         r: Math.max(0, this.player.skillCooldowns.ironWard),
-        rMax,
+        rMax: hero.skills.r.cooldown,
         parry: Math.max(0, this.player.parryCooldownTimer),
         parryMax: PARRY_COOLDOWN,
       },
       effects: this.player.effects.map((ef) => ({ ...ef })),
       interactPrompt: this.currentInteractLabel,
+      activeNpcId: this.activeNpcId,
       muted: this.audio.isMuted(),
       lowHp: this.player.hp / stats.maxHp <= 0.3 && this.mode === 'playing',
       atCampfire: this.atCampfire,
-      canAdvanceLevel: this.bossClearedThisLevel && this.levelIndex < TOTAL_LEVELS - 1,
+      canAdvanceLevel: !this.activeDungeon && this.bossClearedThisLevel && this.levelIndex < TOTAL_LEVELS - 1,
       progression: {
         ...this.progression,
         skills: { ...this.progression.skills },
         consumables: { ...this.progression.consumables },
         inventory: [...this.progression.inventory],
         equipped: { ...this.progression.equipped },
+        presets: this.progression.presets.map((pr) => ({ ...pr, equippedIds: { ...pr.equippedIds } })),
       },
       derivedStats: stats,
       shopStock: this.shopStock.map((s) => ({ ...s })),
       shopRerollCost: getShopRerollCost(this.levelIndex),
+      world: {
+        ...this.world,
+        quests: this.world.quests.map((q) => ({ ...q })),
+      },
       settings: { ...this.settings },
       runStats: { ...this.runStats },
     });
   }
 }
+
+export { NPCS };

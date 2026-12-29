@@ -1,5 +1,8 @@
 import { ELITE_META, ENEMY_BASE_STATS, RARITY_META, RUNE_META, WEAPON_TIERS } from './config';
 import { hasStatus } from './effects';
+import { ELEMENT_META } from './elements';
+import { HERO_CLASSES } from './heroes';
+import { NPCS } from './npcs';
 import type {
   BossEntity,
   EnemyEntity,
@@ -11,6 +14,7 @@ import type {
   PlayerProgression,
   PlayerState,
   Projectile,
+  QuestState,
   TelegraphZone,
   TreeObstacle,
 } from './types';
@@ -19,6 +23,7 @@ export interface RenderScene {
   level: LevelDefinition;
   player: PlayerState;
   progression: PlayerProgression;
+  quests: QuestState[];
   lanternRadius: number;
   enemies: EnemyEntity[];
   boss: BossEntity | null;
@@ -85,7 +90,7 @@ export class GameRenderer {
     const queue: DrawItem[] = [];
 
     for (const it of level.interactables) {
-      queue.push({ y: it.y, draw: () => this.drawInteractable(ctx, it, time) });
+      queue.push({ y: it.y, draw: () => this.drawInteractable(ctx, it, time, scene.quests) });
     }
     if (level.puzzle.type === 'rune_order' && level.puzzle.runeNodes) {
       for (const n of level.puzzle.runeNodes) {
@@ -541,7 +546,7 @@ export class GameRenderer {
     ctx.restore();
   }
 
-  private drawInteractable(ctx: CanvasRenderingContext2D, it: Interactable, time: number): void {
+  private drawInteractable(ctx: CanvasRenderingContext2D, it: Interactable, time: number, quests: QuestState[]): void {
     ctx.save();
     if (it.kind === 'campfire') {
       const flicker = Math.sin(time * 9) * 3 + Math.cos(time * 13) * 1.5;
@@ -656,6 +661,73 @@ export class GameRenderer {
         ctx.fillStyle = trimColor;
         ctx.fillRect(it.x - 4, it.y - 3, 8, 8);
       }
+    } else if (it.kind === 'npc' && it.npcId) {
+      const npc = NPCS[it.npcId];
+      const bob = Math.sin(time * 2.5 + it.x) * 1.5;
+      ctx.fillStyle = 'rgba(0,0,0,0.42)';
+      ctx.beginPath();
+      ctx.ellipse(it.x, it.y + 16, 18, 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = npc.color;
+      ctx.beginPath();
+      ctx.arc(it.x, it.y + bob, 15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = npc.accent;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.fillStyle = '#1b2024';
+      ctx.beginPath();
+      ctx.arc(it.x, it.y - 6 + bob, 9.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = npc.accent;
+      ctx.fillText(npc.name.toUpperCase(), it.x, it.y - 22);
+      // Quest marker ! or ?
+      const hasReady = quests.some((q) => q.giverNpc === it.npcId && q.status === 'ready');
+      const hasAvail = quests.some((q) => q.giverNpc === it.npcId && q.status === 'available');
+      if (hasReady || hasAvail) {
+        ctx.font = '800 18px sans-serif';
+        ctx.fillStyle = hasReady ? '#6cf59a' : '#ffd257';
+        ctx.fillText(hasReady ? '?' : '!', it.x, it.y - 36 + Math.sin(time * 6) * 2);
+      }
+    } else if (it.kind === 'hero_shrine') {
+      ctx.fillStyle = '#25353a';
+      ctx.beginPath();
+      ctx.arc(it.x, it.y, 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(126, 230, 232, ${0.65 + Math.sin(time * 3) * 0.25})`;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.font = '700 22px serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffd98a';
+      ctx.fillText('⚔', it.x, it.y);
+      ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+      ctx.fillText('HERO SHRINE', it.x, it.y - 36);
+    } else if (it.kind === 'dungeon_portal' || it.kind === 'exit_portal') {
+      const col = it.kind === 'exit_portal' ? '#6ef5a4' : '#b57dff';
+      const g = ctx.createRadialGradient(it.x, it.y, 6, it.x, it.y, 38 + Math.sin(time * 4) * 5);
+      g.addColorStop(0, '#ffffff');
+      g.addColorStop(0.4, col);
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(it.x, it.y, 38 + Math.sin(time * 4) * 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#f2e8ff';
+      ctx.fillText(it.kind === 'exit_portal' ? 'PORTAL KELUAR' : 'DUNGEON', it.x, it.y - 40);
+    } else if (it.kind === 'herb' && !it.opened) {
+      ctx.fillStyle = '#c485ff';
+      ctx.shadowColor = '#c485ff';
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      ctx.arc(it.x, it.y + Math.sin(time * 4) * 2, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
     } else if (it.kind === 'arena_lantern') {
       const lit = Boolean(it.active);
       ctx.fillStyle = '#2d3a3c';
@@ -894,6 +966,13 @@ export class GameRenderer {
       ctx.fillText('!', badgeX, -e.radius - 17);
     }
 
+    if (e.elementStacks.length > 0) {
+      ctx.font = '700 12px sans-serif';
+      ctx.textAlign = 'center';
+      const icons = e.elementStacks.map((el) => ELEMENT_META[el].glyph).join(' ');
+      ctx.fillText(icons, 0, -e.radius - 26);
+    }
+
     if (e.hp < e.maxHp || e.elite) {
       const bw = e.elite ? 42 : 34;
       ctx.fillStyle = 'rgba(0,0,0,0.7)';
@@ -1063,12 +1142,13 @@ export class GameRenderer {
 
     const bob = Math.sin(p.walkCycle * 10) * 1.8;
 
-    ctx.fillStyle = p.hitFlashTimer > 0 ? '#ff9999' : '#2f5a4a';
+    const hero = HERO_CLASSES[prog.heroClass ?? 'fighter'];
+    ctx.fillStyle = p.hitFlashTimer > 0 ? '#ff9999' : hero.cloakColor;
     ctx.beginPath();
     ctx.arc(0, bob, 14, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = hasStatus(p.effects, 'might') ? '#ff9d47' : '#d4b483';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = hasStatus(p.effects, 'might') ? '#ff9d47' : hero.trimColor;
+    ctx.lineWidth = 2.4;
     ctx.stroke();
 
     ctx.fillStyle = '#3a2b20';
@@ -1151,7 +1231,9 @@ export class GameRenderer {
 
     for (const it of scene.level.interactables) {
       if (it.kind === 'campfire') punch(it.x, it.y, 250 + Math.sin(scene.time * 9) * 10, 0.98);
-      if (it.kind === 'merchant') punch(it.x, it.y, 170, 0.92);
+      if (it.kind === 'merchant' || it.kind === 'npc') punch(it.x, it.y, 175, 0.92);
+      if (it.kind === 'hero_shrine' || it.kind === 'dungeon_portal' || it.kind === 'exit_portal') punch(it.x, it.y, 210, 0.95);
+      if (it.kind === 'herb' && !it.opened) punch(it.x, it.y, 110, 0.8);
       if (it.kind === 'monolith') punch(it.x, it.y, 145, 0.85);
       if (it.kind === 'chest' && !it.opened) punch(it.x, it.y, 125, 0.7);
       if (it.kind === 'arena_lantern' && it.active) punch(it.x, it.y, 230, 0.95);

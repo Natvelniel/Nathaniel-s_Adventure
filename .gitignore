@@ -1,5 +1,6 @@
 node_modules
 dist
 .vercel
+graphify-out
 *.log
 .DS_Store

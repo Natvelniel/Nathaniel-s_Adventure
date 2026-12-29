@@ -1,10 +1,15 @@
 export type GameMode =
   | 'title'
+  | 'heroSelect'
   | 'playing'
   | 'paused'
   | 'upgrade'
   | 'inventory'
   | 'shop'
+  | 'forge'
+  | 'map'
+  | 'quests'
+  | 'npc'
   | 'settings'
   | 'dialog'
   | 'gameover'
@@ -13,12 +18,14 @@ export type GameMode =
 export type Vec2 = { x: number; y: number };
 export type Rect = { x: number; y: number; w: number; h: number };
 export type RuneSymbol = 'moon' | 'root' | 'fire';
-
 export type DifficultyMode = 'normal' | 'veteran' | 'nightmare';
-
 export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
 
-export type EquipmentSlot = 'weapon' | 'armor' | 'relic1' | 'relic2';
+export type HeroClassId = 'fighter' | 'archer' | 'assassin' | 'mage';
+
+export type ElementKind = 'fire' | 'frost' | 'volt' | 'nature' | 'shadow';
+
+export type EquipmentSlot = 'weapon' | 'helm' | 'armor' | 'boots' | 'relic1' | 'relic2';
 
 export type ConsumableId =
   | 'potion'
@@ -51,13 +58,42 @@ export interface ItemAffix {
 export interface LootItem {
   id: string;
   name: string;
-  slot: 'weapon' | 'armor' | 'relic';
+  slot: 'weapon' | 'helm' | 'armor' | 'boots' | 'relic';
   rarity: Rarity;
+  element?: ElementKind;
   level: number;
   sellValue: number;
   icon: string;
   desc: string;
   affixes: ItemAffix[];
+}
+
+export interface BuildPreset {
+  id: 0 | 1 | 2;
+  name: string;
+  heroClass: HeroClassId;
+  equippedIds: Record<EquipmentSlot, string | null>;
+}
+
+export interface SynergyTrait {
+  element: ElementKind;
+  name: string;
+  desc: string;
+  count: number;
+}
+
+export interface SynergyResult {
+  elementCounts: Record<ElementKind, number>;
+  activeTraits: SynergyTrait[];
+}
+
+export interface TriadReaction {
+  id: string;
+  name: string;
+  color: string;
+  bonusDamageMult: number;
+  effect: 'aoe_burn' | 'deep_freeze' | 'chain_volt' | 'plague_cloud' | 'void_pull' | 'true_burst';
+  desc: string;
 }
 
 export type BuffKind =
@@ -160,6 +196,7 @@ export interface SkillConfig {
 }
 
 export interface PlayerProgression {
+  heroClass: HeroClassId;
   weaponTier: number;
   weaponForge: number;
   armorTier: number;
@@ -173,12 +210,8 @@ export interface PlayerProgression {
   maxPotions: number;
   consumables: Record<ConsumableId, number>;
   inventory: LootItem[];
-  equipped: {
-    weapon: LootItem | null;
-    armor: LootItem | null;
-    relic1: LootItem | null;
-    relic2: LootItem | null;
-  };
+  equipped: Record<EquipmentSlot, LootItem | null>;
+  presets: BuildPreset[];
 }
 
 export interface DerivedPlayerStats {
@@ -188,6 +221,7 @@ export interface DerivedPlayerStats {
   arc: number;
   attackCooldown: number;
   critChance: number;
+  critDamageMult: number;
   defense: number;
   poisonResist: number;
   moveSpeed: number;
@@ -202,6 +236,8 @@ export interface DerivedPlayerStats {
   bleedChance: number;
   thorns: number;
   oilDrainMultiplier: number;
+  synergy: SynergyResult;
+  primaryElement: ElementKind;
 }
 
 export interface GameSettings {
@@ -221,14 +257,15 @@ export interface PlayerState {
   hp: number;
   stamina: number;
   maxStamina: number;
-  lanternOil: number; // 0..100
+  lanternOil: number;
   invulnTimer: number;
   attackTimer: number;
   attackSwingTimer: number;
   attackSwingAngle: number;
-  comboStep: number; // 0, 1, 2
+  comboStep: number;
+  hitCount: number;
   comboResetTimer: number;
-  parryTimer: number; // >0 active parry window
+  parryTimer: number;
   parryCooldownTimer: number;
   dashTimer: number;
   dashCooldownTimer: number;
@@ -260,8 +297,7 @@ export type EnemyKind =
   | 'mimic';
 
 export type EliteModifier = 'frenzied' | 'venomous' | 'armored' | 'vampiric';
-
-export type BossKind = 'gnarlroot' | 'vespera' | 'kiki';
+export type BossKind = 'gnarlroot' | 'vespera' | 'kiki' | 'rotfang' | 'mistHerald' | 'hollowArchon';
 
 export interface EnemyEntity {
   id: string;
@@ -290,6 +326,7 @@ export interface EnemyEntity {
   aggroRange: number;
   patrolPhase: number;
   effects: StatusEffect[];
+  elementStacks: ElementKind[];
 }
 
 export interface BossEntity {
@@ -319,6 +356,7 @@ export interface BossEntity {
   facing: number;
   defeated: boolean;
   effects: StatusEffect[];
+  elementStacks: ElementKind[];
 }
 
 export interface TelegraphZone {
@@ -354,6 +392,8 @@ export interface Projectile {
   piercing?: boolean;
   hitIds?: string[];
   appliesEffect?: BuffKind;
+  element?: ElementKind;
+  homing?: boolean;
 }
 
 export interface PickupOrb {
@@ -362,7 +402,7 @@ export interface PickupOrb {
   y: number;
   vx: number;
   vy: number;
-  kind: 'shard' | 'gold' | 'essence' | 'potion' | 'key' | 'item';
+  kind: 'shard' | 'gold' | 'essence' | 'potion' | 'key' | 'item' | 'herb';
   value: number;
   life: number;
   rarity?: Rarity;
@@ -402,15 +442,39 @@ export interface TreeObstacle {
   variant: 'pine' | 'ancient' | 'dead' | 'pillar' | 'statue';
 }
 
+export type NpcId = 'kaelen' | 'eryna' | 'sylas' | 'mora';
+
+export interface NpcDefinition {
+  id: NpcId;
+  name: string;
+  role: string;
+  color: string;
+  accent: string;
+  greeting: string;
+  actionLabel: string;
+}
+
 export interface Interactable {
   id: string;
-  kind: 'campfire' | 'merchant' | 'monolith' | 'chest' | 'arena_lantern';
+  kind:
+    | 'campfire'
+    | 'merchant'
+    | 'npc'
+    | 'hero_shrine'
+    | 'dungeon_portal'
+    | 'exit_portal'
+    | 'herb'
+    | 'monolith'
+    | 'chest'
+    | 'arena_lantern';
   x: number;
   y: number;
   radius: number;
   label: string;
   opened?: boolean;
   chestVariant?: ChestVariant;
+  npcId?: NpcId;
+  dungeonId?: DungeonId;
   active?: boolean;
   timer?: number;
   title?: string;
@@ -470,6 +534,11 @@ export interface HazardZone {
 
 export interface LevelDefinition {
   index: number;
+  isHub?: boolean;
+  isDungeon?: boolean;
+  dungeonId?: DungeonId;
+  dungeonRoom?: number;
+  dungeonTotalRooms?: number;
   name: string;
   subtitle: string;
   width: number;
@@ -500,21 +569,83 @@ export interface LevelDefinition {
   introBody: string;
 }
 
+export type WorldZoneId = 'outpost' | 'zone_0' | 'zone_1' | 'zone_2';
+export type DungeonId = 'crypt' | 'belltower' | 'sanctum';
+
+export interface WorldNode {
+  id: WorldZoneId | DungeonId;
+  name: string;
+  subtitle: string;
+  kind: 'hub' | 'zone' | 'dungeon';
+  levelIndex: number;
+  xPct: number;
+  yPct: number;
+  connectedTo: (WorldZoneId | DungeonId)[];
+  recommendedLevel: number;
+}
+
+export type QuestKind = 'main' | 'side';
+export type QuestStatus = 'available' | 'active' | 'ready' | 'completed';
+export type QuestEventType =
+  | 'kill_enemy'
+  | 'kill_elite'
+  | 'kill_boss'
+  | 'clear_dungeon'
+  | 'open_chest'
+  | 'open_cursed'
+  | 'collect_herb'
+  | 'land_parry'
+  | 'trigger_triad';
+
+export interface QuestState {
+  id: string;
+  kind: QuestKind;
+  giverNpc: NpcId | null;
+  title: string;
+  desc: string;
+  eventType: QuestEventType;
+  target: number;
+  progress: number;
+  status: QuestStatus;
+  rewardGold: number;
+  rewardShards: number;
+  rewardKeys?: number;
+  rewardItemRarity?: Rarity;
+}
+
+export interface DungeonProgress {
+  dungeonId: DungeonId;
+  currentRoom: number;
+  totalRooms: number;
+  cleared: boolean;
+  cursedModifier: boolean;
+}
+
 export interface RunStats {
   enemiesDefeated: number;
   elitesDefeated: number;
   bossesDefeated: number;
+  dungeonsCleared: number;
   chestsOpened: number;
   parriesLanded: number;
+  triadsTriggered: number;
   damageDealt: number;
   elapsedSeconds: number;
   deaths: number;
 }
 
+export interface WorldProgress {
+  discovered: (WorldZoneId | DungeonId)[];
+  clearedDungeons: DungeonId[];
+  defeatedZoneBosses: number[];
+  quests: QuestState[];
+}
+
 export interface SaveData {
-  version: 2;
-  levelIndex: number;
+  version: 3;
+  currentZone: WorldZoneId;
   progression: PlayerProgression;
+  world: WorldProgress;
   stats: RunStats;
   settings: GameSettings;
   savedAt: string;
@@ -529,8 +660,13 @@ export interface DialogPayload {
 
 export interface UISnapshot {
   mode: GameMode;
+  currentZone: WorldZoneId;
+  inDungeon: boolean;
+  dungeonLabel: string;
   levelIndex: number;
   levelName: string;
+  heroClass: HeroClassId;
+  heroSkillNames: { q: string; e: string; r: string };
   hp: number;
   maxHp: number;
   stamina: number;
@@ -565,6 +701,7 @@ export interface UISnapshot {
   };
   effects: StatusEffect[];
   interactPrompt: string | null;
+  activeNpcId: NpcId | null;
   muted: boolean;
   lowHp: boolean;
   atCampfire: boolean;
@@ -573,6 +710,7 @@ export interface UISnapshot {
   derivedStats: DerivedPlayerStats;
   shopStock: ShopStockEntry[];
   shopRerollCost: number;
+  world: WorldProgress;
   settings: GameSettings;
   runStats: RunStats;
 }
