@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Kiki Forest — Pelarian Nathaniel</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/src/styles/main.css" />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas" aria-label="Arena permainan Kiki Forest"></canvas>
+
+      <!-- Vignette bahaya saat HP rendah -->
+      <div id="danger-vignette" aria-hidden="true"></div>
+
+      <!-- HUD Saat Bermain -->
+      <div id="hud" class="hidden" aria-live="polite">
+        <div class="hud-top-left">
+          <div class="player-card">
+            <div class="player-header">
+              <span class="player-name">NATHANIEL</span>
+              <span id="hud-level-badge" class="level-badge">Level 1 · Whispering Canopy</span>
+            </div>
+            <div class="bar-row">
+              <div class="bar hp-bar">
+                <div id="hud-hp-fill" class="bar-fill"></div>
+                <span id="hud-hp-text" class="bar-text">100 / 100</span>
+              </div>
+            </div>
+            <div class="bar-row sub-bars">
+              <div class="bar stamina-bar" title="Stamina Dash">
+                <div id="hud-dash-fill" class="bar-fill"></div>
+              </div>
+              <div class="potions-chip" title="Tekan H atau 1 untuk minum Ramuan">
+                <span class="chip-icon potion-icon"></span>
+                <span id="hud-potions">3</span>
+                <kbd>H</kbd>
+              </div>
+            </div>
+          </div>
+
+          <div class="currency-row">
+            <div class="currency-chip shards" title="Forest Shards (dari monster & peti)">
+              <span class="gem-dot shard-dot"></span>
+              <span id="hud-shards">0</span>
+              <small>Shards</small>
+            </div>
+            <div class="currency-chip essence" title="Boss Essence (dari bos level)">
+              <span class="gem-dot essence-dot"></span>
+              <span id="hud-essence">0</span>
+              <small>Essence</small>
+            </div>
+          </div>
+
+          <div id="hud-objective" class="objective-chip">
+            <span class="obj-dot"></span>
+            <span id="hud-objective-text">Cari prasasti rune untuk membuka gerbang</span>
+          </div>
+        </div>
+
+        <div class="hud-top-right">
+          <button id="btn-upgrade-hud" class="icon-btn" title="Upgrade Senjata, Armor & Skill (Tab)">
+            <span>Upgrade</span>
+            <kbd>Tab</kbd>
+          </button>
+          <button id="btn-mute-hud" class="icon-btn square" title="Suara (M)" aria-label="Toggle suara">
+            <span id="mute-icon">♪</span>
+          </button>
+          <button id="btn-pause-hud" class="icon-btn square" title="Jeda (Esc)" aria-label="Jeda game">
+            <span>❚❚</span>
+          </button>
+        </div>
+
+        <!-- Bar HP Boss (tampil saat bertarung dengan bos) -->
+        <div id="boss-bar-wrap" class="hidden">
+          <div class="boss-title-row">
+            <span id="boss-name">GNARLROOT</span>
+            <span id="boss-subtitle">Penjaga Akar</span>
+          </div>
+          <div class="boss-bar">
+            <div id="boss-hp-fill" class="boss-hp-fill"></div>
+          </div>
+          <div id="boss-hint" class="boss-hint hidden"></div>
+        </div>
+
+        <!-- Toast Notifikasi -->
+        <div id="toast-area"></div>
+
+        <!-- Skill & Action Bar Bawah -->
+        <div class="hud-bottom">
+          <div class="skill-slot" id="slot-attack" title="Klik Kiri / Spasi">
+            <div class="skill-icon atk-icon">⚔</div>
+            <span class="skill-key">LMB</span>
+            <span class="skill-label" id="hud-weapon-name">Pisau Kayu</span>
+          </div>
+          <div class="skill-slot" id="slot-dash" title="Shift">
+            <div class="skill-cooldown" id="cd-dash"></div>
+            <div class="skill-icon">»</div>
+            <span class="skill-key">SHIFT</span>
+            <span class="skill-label">Dash</span>
+          </div>
+          <div class="skill-slot" id="slot-q" title="Q — Tebasan Gelombang">
+            <div class="skill-cooldown" id="cd-q"></div>
+            <div class="skill-icon cyan">☽</div>
+            <span class="skill-key">Q</span>
+            <span class="skill-label">Gelombang</span>
+          </div>
+          <div class="skill-slot" id="slot-e" title="E — Suar Lentera">
+            <div class="skill-cooldown" id="cd-e"></div>
+            <div class="skill-icon gold">✦</div>
+            <span class="skill-key">E</span>
+            <span class="skill-label">Suar</span>
+          </div>
+          <div class="skill-slot" id="slot-r" title="R — Perisai Akar">
+            <div class="skill-cooldown" id="cd-r"></div>
+            <div class="skill-icon emerald">⛨</div>
+            <span class="skill-key">R</span>
+            <span class="skill-label">Perisai</span>
+          </div>
+        </div>
+
+        <!-- Prompt interaksi kontekstual -->
+        <div id="interact-prompt" class="hidden">
+          <kbd>F</kbd> <span id="interact-text">Interaksi</span>
+        </div>
+      </div>
+
+      <!-- Layar Judul -->
+      <section id="title-screen" class="overlay-screen">
+        <div class="title-content">
+          <div class="eyebrow">Hutan yang Tak Membiarkanmu Pulang</div>
+          <h1 class="game-title">KIKI FOREST</h1>
+          <p class="title-synopsis">
+            Di malam badai, <strong>Nathaniel</strong> (20) mengambil jalan pintas yang tak ada di peta.
+            Kini kabut menelan jalan pulang—pecahkan <strong>3 Segel Kuno</strong>, kalahkan monster dan bos di tiap wilayah,
+            dan perkuat senjata, armor, serta skill untuk keluar hidup-hidup.
+          </p>
+          <div class="title-actions">
+            <button id="btn-start" class="btn primary">Mulai Petualangan</button>
+            <button id="btn-continue" class="btn secondary hidden">Lanjutkan Save</button>
+          </div>
+          <div class="controls-strip">
+            <span><kbd>WASD</kbd> Gerak</span>
+            <span><kbd>Klik / Spasi</kbd> Serang</span>
+            <span><kbd>Shift</kbd> Dash</span>
+            <span><kbd>Q E R</kbd> Skill</span>
+            <span><kbd>F</kbd> Interaksi</span>
+            <span><kbd>Tab</kbd> Upgrade</span>
+            <span><kbd>H</kbd> Ramuan</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Modal Intro Cerita / Prasasti / Dialog -->
+      <div id="dialog-modal" class="modal hidden" role="dialog" aria-modal="true">
+        <div class="modal-card lore-card">
+          <div id="dialog-tag" class="modal-eyebrow">PRASASTI KUNO</div>
+          <h2 id="dialog-title">Judul</h2>
+          <div id="dialog-body" class="dialog-body"></div>
+          <div id="dialog-symbols" class="dialog-symbols hidden"></div>
+          <div class="modal-footer">
+            <button id="btn-dialog-close" class="btn primary">Tutup (F / Esc)</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Panel Upgrade (Senjata, Armor, Skill) -->
+      <div id="upgrade-modal" class="modal hidden" role="dialog" aria-modal="true">
+        <div class="modal-card upgrade-card">
+          <div class="upgrade-header">
+            <div>
+              <div class="modal-eyebrow" id="upgrade-context-label">PERKEMAHAN NATHANIEL</div>
+              <h2>Tempa &amp; Evolusi</h2>
+            </div>
+            <div class="upgrade-currencies">
+              <div class="currency-chip shards">
+                <span class="gem-dot shard-dot"></span>
+                <span id="upg-shards">0</span>
+                <small>Shards</small>
+              </div>
+              <div class="currency-chip essence">
+                <span class="gem-dot essence-dot"></span>
+                <span id="upg-essence">0</span>
+                <small>Essence</small>
+              </div>
+              <button id="btn-upgrade-close" class="icon-btn square" aria-label="Tutup upgrade">✕</button>
+            </div>
+          </div>
+
+          <div class="upgrade-stats-strip" id="upgrade-stats-strip"></div>
+
+          <div class="upgrade-tabs" role="tablist">
+            <button class="tab-btn active" data-tab="weapon" role="tab">Senjata</button>
+            <button class="tab-btn" data-tab="armor" role="tab">Armor</button>
+            <button class="tab-btn" data-tab="skills" role="tab">Skill Aktif &amp; Pasif</button>
+          </div>
+
+          <div id="upgrade-body" class="upgrade-body"></div>
+
+          <div class="modal-footer spread">
+            <button id="btn-heal-campfire" class="btn secondary hidden">Isi Ulang Darah &amp; Ramuan</button>
+            <button id="btn-next-level" class="btn gold hidden">Masuk ke Wilayah Berikutnya →</button>
+            <button id="btn-resume-play" class="btn primary">Kembali Bertualang</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pause Modal -->
+      <div id="pause-modal" class="modal hidden" role="dialog" aria-modal="true">
+        <div class="modal-card small-card">
+          <div class="modal-eyebrow">PERMAINAN DIJEDA</div>
+          <h2>Berhenti Sejenak</h2>
+          <p class="muted">Ambil napas dulu. Kabut Kiki Forest tidak akan bergerak selama permainan dijeda.</p>
+          <div class="stack-actions">
+            <button id="btn-pause-resume" class="btn primary">Lanjutkan</button>
+            <button id="btn-pause-restart-level" class="btn secondary">Ulangi Level Ini</button>
+            <button id="btn-pause-title" class="btn ghost">Kembali ke Layar Judul</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Game Over Modal -->
+      <div id="gameover-modal" class="modal hidden" role="dialog" aria-modal="true">
+        <div class="modal-card small-card danger-card">
+          <div class="modal-eyebrow danger-text">NATHANIEL TUMBANG</div>
+          <h2>Kabut Menelanmu</h2>
+          <p id="gameover-msg" class="muted">
+            Kekuatan api unggun menarikmu kembali ke perkemahan terakhir. 10% Forest Shards tertinggal di gelapnya hutan.
+          </p>
+          <div class="stack-actions">
+            <button id="btn-respawn" class="btn primary">Bangkit di Api Unggun</button>
+            <button id="btn-gameover-title" class="btn ghost">Layar Judul</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Victory Modal -->
+      <div id="victory-modal" class="modal hidden" role="dialog" aria-modal="true">
+        <div class="modal-card lore-card victory-card">
+          <div class="modal-eyebrow gold-text">KABUT TELAH TERBUKA</div>
+          <h2>Selamat dari Kiki Forest</h2>
+          <p class="dialog-body">
+            Saat bentuk terkorupsi <strong>Kiki</strong> pecah menjadi cahaya kunang-kunang hangat, pepohonan raksasa perlahan membuka jalur setapak menuju cahaya fajar.
+            <br /><br />
+            Dengan luka di bahu dan lentera yang hampir padam, <strong>Nathaniel</strong> melangkah keluar dari Kiki Forest—bukan lagi sebagai pemuda yang tersesat, melainkan penyintas yang mematahkan kutukan hutan.
+          </p>
+          <div id="victory-stats" class="victory-stats"></div>
+          <div class="modal-footer spread">
+            <button id="btn-victory-title" class="btn secondary">Kembali ke Judul</button>
+            <button id="btn-play-again" class="btn primary">Main Lagi (Mulai Baru)</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
